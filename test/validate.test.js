@@ -61,3 +61,11 @@ test('a settings.json from the first release (0.1, no version) still opens with 
   assert.strictEqual(newer.lighting.color, '#3b4fd8');
   assert.ok(!('somethingNew' in newer));
 });
+
+test('keepApps: apps left running with "Continue anyway" survive a restart, lowercased and capped', () => {
+  const D = { lighting: {}, devices: {}, fans: {}, layout: {}, themes: [], keepApps: [] };
+  assert.deepStrictEqual(V.settings({ keepApps: ['SteelSeriesGG.exe', 'steelseriesgg.exe', 7, 'x'.repeat(65), null] }, D, 25).keepApps, ['steelseriesgg.exe']);
+  assert.deepStrictEqual(V.settings({ keepApps: 'SteelSeriesGG.exe' }, D, 25).keepApps, []);
+  assert.deepStrictEqual(V.settings({}, D, 25).keepApps, []);
+  assert.strictEqual(V.settings({ keepApps: Array.from({ length: 50 }, (_, i) => `a${i}.exe`) }, D, 25).keepApps.length, 32);
+});
