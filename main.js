@@ -53,6 +53,7 @@ const DEFAULTS = {
   layout: {},  // key -> [x, y] in the case view, where Arrange put it (lib/layout.js)
   fans: {},    // control id -> { mode: bios|curve|fixed, sensor, points, shape, fixed }
   closeConflicts: true, // show the conflict list when RGB apps that fight us run (lib/conflicts.js)
+  keepApps: [], // lowercased names left running with "Continue anyway": never asked about again
   glass: true, // Windows 11 acrylic behind the window
   splash: true, // start-up splash (renderer/splash.html)
   setupSeen: false, // the first-run Setup sheet was shown once
@@ -418,7 +419,7 @@ function handleConflicts(tasklistCsv) {
     return;
   }
   if (settings.closeConflicts === false) return firstCheckDone();
-  const names = [...new Set([...C.toClose(lastProcs).map((p) => p.name), ...C.toWarn(lastProcs)])].filter((n) => !declined.has(n.toLowerCase()));
+  const names = [...new Set([...C.toClose(lastProcs).map((p) => p.name), ...C.toWarn(lastProcs)])].filter((n) => !declined.has(n.toLowerCase()) && !settings.keepApps.includes(n.toLowerCase()));
   if (!names.length) return firstCheckDone();
   const devs = state.devices.map((d) => d.name);
   state.conflicts = names.map((n) => ({ name: n, label: C.label(n), note: C.WARN[n] || n, holds: C.holdsText(n, devs), closable: C.closable(n), service: !!C.service(n), running: true }));
@@ -459,6 +460,9 @@ function finishConflicts() {
   if (!state.conflicts) return;
   const left = state.conflicts.filter((c) => c.running).map((c) => c.name);
   left.forEach((n) => declined.add(n.toLowerCase()));
+  // Remember the choice, or the prompt blocks the lights again on every boot while these apps run.
+  const keep = [...new Set([...settings.keepApps, ...left.map((n) => n.toLowerCase())])];
+  if (keep.length !== settings.keepApps.length) { settings.keepApps = keep; save(); }
   if (left.length) log(`conflicts: left running ${left.join(', ')}`);
   state.conflicts = null;
   push();
@@ -529,7 +533,7 @@ on('theme', (op, arg) => {
 });
 on('identify', (key) => { if (hasDevice(key)) { identify.set(key, Date.now() + 2000); startRender(); } });
 on('fan', (id, cfg) => { const f = V.fan(cfg, FLOOR); if (f && hasFan(id)) { settings.fans[id] = f; save(); driveFans(); } });
-on('closeConflicts', (v) => { settings.closeConflicts = v === true; save(); declined.clear(); log(`conflicts: check ${settings.closeConflicts ? 'on' : 'off'}`); });
+on('closeConflicts', (v) => { settings.closeConflicts = v === true; settings.keepApps = []; save(); declined.clear(); log(`conflicts: check ${settings.closeConflicts ? 'on' : 'off'}`); });
 on('conflictClose', (name) => { if (state.conflicts?.some((c) => c.name === name)) closeConflict(name); });
 on('conflictDone', finishConflicts);
 on('rescan', () => { if (client) { client.requestRescan(); setTimeout(() => loadDevices().catch((e) => log(e.message)), 3000); } });
@@ -769,7 +773,7 @@ function updateTray(force) {
     { label: 'Effect', enabled: !state.guard, submenu: Object.entries(EFFECT_NAMES).map(([k, n]) => ({ label: n, type: 'radio', checked: L.effect === k, click: () => trayChange(() => { L.effect = k; startRender(); }) })) },
     { label: state.autostart?.supported ? 'Start with Windows' : 'Start with Windows (installed app only)', type: 'checkbox', checked: !!state.autostart?.on, enabled: !!state.autostart?.supported, click: (m) => setAutostart(m.checked) },
     { label: 'Glass background', type: 'checkbox', checked: settings.glass !== false, click: (m) => trayChange(() => { settings.glass = m.checked; applyGlass(); }) },
-    { label: 'Conflict check', type: 'checkbox', checked: settings.closeConflicts !== false, click: (m) => trayChange(() => { settings.closeConflicts = m.checked; declined.clear(); }) },
+    { label: 'Conflict check', type: 'checkbox', checked: settings.closeConflicts !== false, click: (m) => trayChange(() => { settings.closeConflicts = m.checked; settings.keepApps = []; declined.clear(); }) },
     { type: 'separator' },
     updateItem(),
     { label: 'Releases on GitHub', click: () => shell.openExternal(U.RELEASES) },

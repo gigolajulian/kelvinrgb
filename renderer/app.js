@@ -940,7 +940,7 @@ const pages = {
       main.innerHTML = `<div class="hd"><h1>Settings</h1></div>
       <div class="grid c2" style="align-items:start">
         <div class="g" style="padding:6px 16px"><div class="set">
-          <div><span class="t"><span>Conflict check</span><span>Asks to close NZXT CAM and SteelSeries when they hold the same devices</span></span>${tg('s-conf', S.closeConflicts !== false, 'Conflict check')}</div>
+          <div><span class="t"><span>Conflict check</span><span>Asks to close NZXT CAM and SteelSeries when they hold the same devices. Turning it off and on asks again about apps you kept.</span></span>${tg('s-conf', S.closeConflicts !== false, 'Conflict check')}</div>
           <div><span class="t"><span>Start with Windows</span><span id="s-auto-t">Opens in the tray when you sign in, without an admin prompt</span></span>${tg('s-auto', false, 'Start with Windows')}</div>
           <div><span class="t"><span>Glass background</span><span>Windows 11 acrylic behind the window</span></span>${tg('s-glass', S.glass !== false, 'Glass background')}</div>
           <div><span class="t"><span>Startup splash</span><span>Logo and start-up steps while KelvinRGB loads</span></span>${tg('s-splash', S.splash !== false, 'Startup splash')}</div>
