@@ -7,6 +7,7 @@ const readline = require('node:readline');
 const { Client } = require('openrgb-sdk');
 const M = require('./lib/math');
 const C = require('./lib/conflicts');
+const H = require('./lib/hue');
 const V = require('./lib/validate');
 const Lay = require('./lib/layout');
 const G = require('./lib/guard');
@@ -136,13 +137,16 @@ async function connectOpenRgb() {
 async function loadDevices() {
   const devs = await client.getAllControllerData();
   const before = new Set(state.devices.map((d) => d.key));
-  state.devices = devs.map((d) => ({
+  seen = devs.length;
+  state.devices = devs.filter((d) => !C.handsOff(d.name)).map((d) => ({
     key: `${d.name}|${d.location}`, id: d.deviceId, name: d.name, type: d.type, firmware: String(d.version || '').trim(),
     leds: d.colors.length, zones: d.zones.map((z) => ({ name: z.name, leds: z.ledsCount })),
   }));
-  for (const d of state.devices) if (d.leds) client.setCustomMode(d.id);
+  applyHue();
+  for (const d of state.devices) if (d.leds && !d.hue) client.setCustomMode(d.id);
   // The mode OpenRGB picked (Direct, Custom or Static), so checkModes can tell when another app takes a device back.
-  (await client.getAllControllerData()).forEach((x, i) => { if (state.devices[i]) state.devices[i].mode = x.activeMode; });
+  const modes = await client.getAllControllerData();
+  for (const d of state.devices) d.mode = modes[d.id]?.activeMode;
   sent.clear();
   state.layout = Lay.place(state.devices, settings.layout);
   state.openrgb = { ok: true, msg: `${state.devices.length} devices` };
@@ -218,6 +222,7 @@ function render(effect) {
     if (preview) preview[d.key] = packed;
     if (!effect && last && last.sig === sig && now - last.at < 1000) continue;
     sent.set(d.key, { sig, at: now });
+    if (d.hue) { if (!C.fanAppFor(state.fanApps, 'hub')) H.split(colors, d.zones.map((z) => z.leds)).forEach((rgb, ch) => rgb.length && send({ cmd: 'hue', ch, rgb })); continue; }
     try { client.updateLeds(d.id, colors); } catch (e) { log(`updateLeds ${d.name}: ${e.message}`); }
   }
   if (preview) win.webContents.send('leds', preview);
@@ -227,16 +232,17 @@ function render(effect) {
 // A device another app (or its own firmware) pulled out of KelvinRGB's mode runs its own effect at its own speed and
 // phase (#24). Every 5 s, put it back and log who has it.
 let checkingModes = false;
+let seen = 0; // every OpenRGB device, the hands-off ones included
 async function checkModes() {
   if (!client || state.guard || checkingModes) return;
   checkingModes = true;
   try {
     const now = await client.getAllControllerData();
     // OpenRGB found more (or fewer) devices since the last list, e.g. it was still detecting when we first asked (#23).
-    if (now.length !== state.devices.length) return await loadDevices();
-    now.forEach((x, i) => {
-      const d = state.devices[i];
-      if (!d.leds || d.mode == null || x.activeMode === d.mode) return;
+    if (now.length !== seen) return await loadDevices();
+    state.devices.forEach((d) => {
+      const x = now[d.id];
+      if (!x || !d.leds || d.hue || d.mode == null || x.activeMode === d.mode) return;
       d.taken = (d.taken || 0) + 1; // the log stays quiet when an app keeps fighting
       if (d.taken === 1 || d.taken % 60 === 0) log(`${d.name} switched to its own ${x.modes[x.activeMode]?.name || 'mode'} (${d.taken}x), another app may be driving it; taking it back`);
       client.setCustomMode(d.id);
@@ -295,12 +301,26 @@ function onSidecarLine(line) {
     send({ cmd: 'openrgb', pid: openRgbPid });
   }
   if (m.type === 'tick') {
+    const rgb = m.hw.find((h) => h.id === '/nzxt')?.rgb;
+    if (rgb && String(rgb) !== String(hueLeds)) { hueLeds = rgb; applyHue(); }
     state.hw = m.hw;
     state.controls = m.controls;
     state.sensors.unclean = m.unclean;
     driveFans();
   }
   push();
+}
+
+// The sidecar counts the NZXT hub's lights from its accessory list and paints them; OpenRGB 1.1 miscounts them (lib/hue.js).
+let hueLeds = null;
+function applyHue() {
+  if (!hueLeds || !hueLeds.some(Boolean)) return;
+  for (const d of state.devices) {
+    if (!H.isHub(d.name)) continue;
+    d.zones = hueLeds.map((n, i) => ({ name: d.zones[i]?.name || `Channel ${i + 1}`, leds: n }));
+    d.leds = hueLeds.reduce((a, n) => a + n, 0);
+    d.hue = true;
+  }
 }
 
 function sensorValue(id) {

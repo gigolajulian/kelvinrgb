@@ -7,9 +7,15 @@ const csv = '"System","4","Services","0","1 K"\r\n"NZXT CAM.exe","100","Console"
 test('parse and pick', () => {
   const p = C.parse(csv);
   assert.strictEqual(p.length, 6);
-  assert.deepStrictEqual(C.toClose(p).map((x) => x.pid), [100, 101, 200]);
+  assert.deepStrictEqual(C.toClose(p).map((x) => x.pid), [100, 101]); // SteelSeries GG keeps running
   assert.deepStrictEqual(C.toWarn(p), ['ArmouryCrate.Service.exe']);
   assert.ok(!C.toClose(p).some((x) => /openrgb|signalrgb/i.test(x.name)));
+});
+
+test('SteelSeries devices are left to SteelSeries GG', () => {
+  assert.ok(C.handsOff('SteelSeries Rival 3') && C.handsOff('SteelSeries Apex Pro'));
+  assert.ok(!C.handsOff('NZXT Smart Device V2') && !C.handsOff('ENE DRAM'));
+  assert.deepStrictEqual(C.holds('SteelSeriesGG.exe', ['SteelSeries Rival 3']), []);
 });
 
 test('label and closable', () => {

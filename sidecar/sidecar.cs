@@ -2,6 +2,7 @@
 // Built with the .NET Framework csc.exe that ships with Windows (C# 5), see build.ps1.
 //
 // In:  {"cmd":"ping"} | {"cmd":"set","id":"/lpc/nct6798d/0/control/1","duty":45} | {"cmd":"auto","id":"..."} | {"cmd":"autoAll"}
+//      | {"cmd":"hue","ch":0,"rgb":[r,g,b,...]} paints one NZXT hub lighting channel
 // Out: {"type":"ready",...} | {"type":"tick","hw":[...],"controls":[...]} | {"type":"log","msg":"..."}
 //
 // Safety:
@@ -102,6 +103,7 @@ static class Core
                 else if (cmd == "auto") Restore(m["id"] as string);
             }
             if (cmd == "autoAll") RestoreAll();
+            else if (cmd == "hue" && hub != null) hub.Paint(Convert.ToInt32(m["ch"]), (System.Collections.IEnumerable)m["rgb"]);
             else if (cmd == "openrgb") Pump.ChildPid = Convert.ToInt32(m["pid"]); // the OpenRGB server the app started, 0 before a planned stop
         }
         catch (Exception ex) { Log(cmd + " failed: " + ex.Message); }
@@ -234,7 +236,7 @@ static class Core
                     { "mode", hub.Mode[i] == 2 ? "PWM" : "DC" }, { "ours", Touched.Contains(id) }, { "kind", "hub" }
                 });
             }
-            hws.Add(new Dictionary<string, object> { { "id", "/nzxt" }, { "name", hub.Name }, { "type", "FanController" }, { "sensors", rpms } });
+            hws.Add(new Dictionary<string, object> { { "id", "/nzxt" }, { "name", hub.Name }, { "type", "FanController" }, { "sensors", rpms }, { "rgb", hub.RgbLeds } });
         }
         Emit(new Dictionary<string, object> { { "type", "tick" }, { "unclean", unclean }, { "hw", hws }, { "controls", controls } });
     }
@@ -258,11 +260,17 @@ static class Core
 //   60 02 01 E8 01 01 E8 01   start status reports every 0.5 s
 //   67 02 ...                 status: channel mode at 16.. (0 none, 1 DC, 2 PWM), rpm u16le at 24.., duty % at 40..
 //   62 01 <1<<ch> d1 d2 d3    fixed duty for one channel
+// Lighting (Hue 2 protocol, as in OpenRGB's NZXTHue2Controller):
+//   20 03 -> 21 03 ...        accessory ids per lighting channel, 6 slots from offset 0x0F
+//   22 1g <1<<ch> 00 GRB*20   direct colours for LEDs 20g..20g+19, then 22 A0 ... applies them
+// OpenRGB 1.1 miscounts the channels on this PC (28 and 0 LEDs for a 10-LED strip and two Aer RGB 2 fans),
+// so the sidecar reads the accessory list itself and paints the hub, and the app skips it in OpenRGB.
 class NzxtHub
 {
     public const string Prefix = "/nzxt/fan/";
     static readonly int[] Pids = { 0x2006, 0x200d, 0x200f, 0x2009, 0x200e, 0x2010, 0x2011, 0x2019, 0x201f, 0x2020 };
     public readonly int[] Rpm = new int[3], Duty = new int[3], Mode = new int[3];
+    public readonly int[] RgbLeds = new int[3]; // LEDs per lighting channel, from the accessory list
     public string Name;
     HidStream stream;
     int outLen;
@@ -281,6 +289,7 @@ class NzxtHub
             s.ReadTimeout = 2000;
             h.Write(new byte[] { 0x60, 0x02, 0x01, 0xe8, 0x01, 0x01, 0xe8, 0x01 });
             h.Write(new byte[] { 0x60, 0x03 });
+            h.Write(new byte[] { 0x20, 0x03 });
             var t = new Thread(delegate () { h.ReadLoop(inLen, log); });
             t.IsBackground = true;
             t.Start();
@@ -299,6 +308,7 @@ class NzxtHub
             try { n = stream.Read(buf, 0, buf.Length); }
             catch (TimeoutException) { continue; }
             catch (Exception ex) { log("nzxt hub: stopped reading: " + ex.Message); return; }
+            if (n >= 0x21 && buf[0] == 0x21 && buf[1] == 0x03) { ReadAccessories(buf, log); continue; }
             if (n < 57 || buf[0] != 0x67 || buf[1] != 0x02) continue;
             for (int i = 0; i < 3; i++)
             {
@@ -307,6 +317,60 @@ class NzxtHub
                 Duty[i] = buf[40 + i];
             }
         }
+    }
+
+    // LEDs per Hue 2 accessory id; unknown ids count 0 (shortcut: the table covers NZXT's 2019-2024 accessories, add new ids when one shows 0)
+    public static int AccessoryLeds(int id)
+    {
+        switch (id)
+        {
+            case 0x01: case 0x04: case 0x0A: return 10;       // Hue 1 strip, Hue 2 strip, Underglow 200
+            case 0x02: case 0x05: case 0x0B: case 0x0C: case 0x10: case 0x17: case 0x18: case 0x19: return 8; // Aer, strip 8, Aer RGB 2, X3 ring, F RGB Core
+            case 0x06: return 6;
+            case 0x08: return 14;                             // cable comb
+            case 0x09: return 15;                             // Underglow 300
+            case 0x11: return 1;                              // Kraken X3 logo
+            case 0x13: case 0x14: return 18;                  // F120 / F140 RGB
+            case 0x15: case 0x16: return 20;                  // F RGB Duo
+            case 0x1C: return 16;                             // F280 RGB Core case
+            case 0x1D: case 0x1E: case 0x1F: case 0x2A: return 24;
+            default: return 0;
+        }
+    }
+
+    public static int[] ParseAccessories(byte[] buf)
+    {
+        var leds = new int[3];
+        for (int ch = 0; ch < 3; ch++)
+            for (int slot = 0; slot < 6; slot++)
+                leds[ch] += AccessoryLeds(buf[0x0F + 6 * ch + slot]);
+        return leds;
+    }
+
+    void ReadAccessories(byte[] buf, Action<string> log)
+    {
+        var leds = ParseAccessories(buf);
+        Array.Copy(leds, RgbLeds, 3);
+        log("nzxt hub: lighting channels " + string.Join(", ", leds.Select(x => x + " LEDs").ToArray()));
+    }
+
+    // rgb: flat r,g,b list for every LED on the channel, sent as GRB in 20-LED groups, then applied
+    public void Paint(int ch, System.Collections.IEnumerable rgb)
+    {
+        if (ch < 0 || ch > 2) return;
+        var v = new List<byte>();
+        foreach (var o in rgb) v.Add((byte)Math.Max(0, Math.Min(255, Convert.ToInt32(o))));
+        int count = Math.Min(40, v.Count / 3);
+        var grb = new byte[120];
+        for (int i = 0; i < count; i++) { grb[3 * i] = v[3 * i + 1]; grb[3 * i + 1] = v[3 * i]; grb[3 * i + 2] = v[3 * i + 2]; }
+        for (int g = 0; g < 2; g++)
+        {
+            var msg = new byte[64];
+            msg[0] = 0x22; msg[1] = (byte)(0x10 | g); msg[2] = (byte)(1 << ch);
+            Array.Copy(grb, 60 * g, msg, 4, 60);
+            Write(msg);
+        }
+        Write(new byte[] { 0x22, 0xA0, (byte)(1 << ch), 0x00, 0x01, 0x00, 0x00, 0x28, 0x00, 0x00, 0x80, 0x00, 0x32, 0x00, 0x00, 0x01 });
     }
 
     public bool Has(string id)
