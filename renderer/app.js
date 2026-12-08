@@ -74,6 +74,13 @@ function fanOwner(c) {
 }
 // A header asked for 30% or more that reads 0 rpm has nothing plugged in.
 const fanEmpty = (c) => fanRpm(c) === 0 && c.value >= 30;
+// Empty headers stay hidden until they spin, so one that drops below 30% doesn't pop back in as "0 rpm".
+const emptySeen = new Set();
+const fanShown = (c) => {
+  if (fanEmpty(c)) emptySeen.add(c.id); else if (fanRpm(c) > 0) emptySeen.delete(c.id);
+  return !emptySeen.has(c.id);
+};
+const shownFans = () => ST.controls.filter(fanShown);
 function fanRpm(c) {
   const h = ST.hw.find((x) => x.name === c.hw);
   const s = h && h.sensors.find((x) => x.type === 'Fan' && x.index === c.index);
@@ -196,7 +203,7 @@ const pages = {
       if (!$('#h-light')) return;
       const ct = cpuTemp(), gt = gpuTemp(), ml = memLoad(), mu = memUsed(), ma = memAvail(), cl = cpuLoad(), gl = gpuLoad(), gc = gpuClock(), cp = cpuPower(), cc = cpuClock();
       const hot = (ct && ct.value >= 85) || (gt && gt.value >= 85);
-      const fans = ST.controls, rpms = fans.map(fanRpm), spinning = rpms.filter((r) => r > 0).length;
+      const fans = shownFans(), rpms = fans.map(fanRpm), spinning = rpms.filter((r) => r > 0).length;
       const ram = mu && ma ? `${Math.round(mu.value + ma.value)} GB` : '';
       const join = (...a) => a.filter(Boolean).join(' · ');
       const line = (k, v, dot, act = '') => `<div><span class="k">${dot ? `<span class="dot ${dot}"></span>` : ''}${esc(k)}</span><span class="v">${esc(v)}</span>${act}</div>`;
@@ -803,7 +810,7 @@ const pages = {
     sel: null,
     edit: null, // working copy of the selected fan's config
     build() {
-      const c = ST.controls.find((x) => x.id === this.sel) || ST.controls[0];
+      const list = shownFans(), c = list.find((x) => x.id === this.sel) || list[0];
       this.sel = c && c.id;
       const temps = sensors().filter((s) => s.type === 'Temperature');
       if (c && (!this.edit || this.edit.id !== c.id)) {
@@ -908,7 +915,7 @@ const pages = {
     live() {
       const box = $('#c-list'); if (!box) return;
       $('#c-unclean').hidden = !ST.sensors.unclean;
-      box.innerHTML = ST.controls.map((c) => {
+      box.innerHTML = shownFans().map((c) => {
         const empty = fanEmpty(c);
         return `<button class="fan${empty ? ' empty' : ''}" data-id="${esc(c.id)}" aria-pressed="${c.id === this.sel}"><span>${esc(fanName(c))}</span><span class="mono">${empty ? 'empty' : `${fanRpm(c) ?? '-'} rpm`}</span><span class="m">${esc(fanOwner(c))} · ${Math.round(c.value)}%</span><span class="m">${esc(c.hw)}</span></button>`;
       }).join('');
