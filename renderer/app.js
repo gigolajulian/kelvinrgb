@@ -936,25 +936,19 @@ const pages = {
 
   settings: {
     build() {
-      const tg = (id, on, label) => `<button class="tg" id="${id}" aria-pressed="${on}" aria-label="${label}"></button>`;
       main.innerHTML = `<div class="hd"><h1>Settings</h1></div>
+      <div class="sec"><span class="lbl">Features</span><span class="sub" id="s-count"></span></div>
+      <div id="s-feats">${feats('s')}</div>
+      <div class="sec"><span class="lbl">System</span></div>
       <div class="grid c2" style="align-items:start">
-        <div class="g" style="padding:6px 16px"><div class="set">
-          <div><span class="t"><span>Conflict check</span><span>Asks to close NZXT CAM, G HUB, iCUE and L-Connect when they hold the same devices. SteelSeries devices are left to SteelSeries GG. Turning it off and on asks again about apps you kept.</span></span>${tg('s-conf', S.closeConflicts !== false, 'Conflict check')}</div>
-          <div><span class="t"><span>Start with Windows</span><span id="s-auto-t">Opens in the tray when you sign in, without an admin prompt</span></span>${tg('s-auto', false, 'Start with Windows')}</div>
-          <div><span class="t"><span>Glass background</span><span>Windows 11 acrylic behind the window</span></span>${tg('s-glass', S.glass !== false, 'Glass background')}</div>
-          <div><span class="t"><span>Startup splash</span><span>Logo and start-up steps while KelvinRGB loads</span></span>${tg('s-splash', S.splash !== false, 'Startup splash')}</div>
-          <div><span class="t"><span>Apex guard</span><span>Always on. Hands lights and fans back while Apex or Easy Anti-Cheat runs.</span></span><button class="tg" aria-pressed="true" disabled aria-label="Apex guard, always on" style="opacity:.45;cursor:default"></button></div>
-        </div></div>
         <div class="g" style="padding:6px 16px"><div class="set">
           <div><span class="t"><span>OpenRGB server</span><span>127.0.0.1 : 6742</span></span><span class="mono sub" id="s-orgb"></span></div>
           <div><span class="t"><span>Sensors</span><span>LibreHardwareMonitor sidecar</span></span><span class="mono sub" id="s-sens"></span></div>
-          <div><span class="t"><span>Fan floor</span><span>No fan goes below this</span></span><span class="mono">${FLOOR}%</span></div>
           <div><span class="t"><span>Setup</span><span>OpenRGB, the PawnIO driver and fan control: what each is and whether it runs</span></span><button class="btn" id="s-setup">Open</button></div>
           <div><span class="t"><span>Log file</span><span>%APPDATA%\\KelvinRGB\\log.txt, reset each launch</span></span><button class="btn" id="s-log">Open</button></div>
-          <div><span class="t"><span>Settings backup</span><span>Colours, devices and fan curves in one file</span></span><span class="row" style="gap:8px"><button class="btn" id="s-exp">Export</button><button class="btn" id="s-imp">Import</button></span></div>
         </div></div>
         <div class="g" style="padding:6px 16px"><div class="set">
+          <div><span class="t"><span>Settings backup</span><span>Colours, devices and fan curves in one file</span></span><span class="row" style="gap:8px"><button class="btn" id="s-exp">Export</button><button class="btn" id="s-imp">Import</button></span></div>
           <div><span class="t"><span>Updates</span><span id="s-upd-t">Checks GitHub quietly at start and every 6 hours</span></span><span class="row" style="gap:8px"><button class="btn" id="s-upd">Check</button><button class="btn" id="s-rel">Releases</button></span></div>
           <div><span class="t"><span>About</span><span class="mono">Made by Julian · Powered by <a href="#" id="s-orgb-link" style="color:var(--acc)">OpenRGB</a></span></span><span class="mono sub" id="s-ver"></span></div>
           <div><span class="t"><span>Quit KelvinRGB</span><span>Closing or minimizing the window keeps KelvinRGB in the tray. Quit stops it fully and hands the fans back to the BIOS.</span></span><button class="btn" id="s-quit">Quit</button></div>
@@ -962,24 +956,18 @@ const pages = {
       </div>`;
       $('#s-quit').onclick = () => rgb.quit();
       $('#s-setup').onclick = openSetup;
-      $('#s-auto').onclick = (e) => { if (ST?.autostart?.supported) rgb.autostart(e.currentTarget.getAttribute('aria-pressed') !== 'true'); };
-      const flip = (b) => { const v = b.getAttribute('aria-pressed') !== 'true'; b.setAttribute('aria-pressed', v); return v; };
-      $('#s-conf').onclick = (e) => { S.closeConflicts = flip(e.currentTarget); rgb.closeConflicts(S.closeConflicts); };
-      $('#s-glass').onclick = (e) => { S.glass = flip(e.currentTarget); rgb.glass(S.glass); applyGlass(); };
+      wireFeats('s');
       $('#s-log').onclick = () => rgb.openLog();
       $('#s-exp').onclick = () => rgb.backup('export');
       $('#s-imp').onclick = () => rgb.backup('import');
       $('#s-upd').onclick = () => rgb.update(ST?.update?.action || 'check');
       $('#s-rel').onclick = () => rgb.update('releases');
       $('#s-orgb-link').onclick = (e) => { e.preventDefault(); rgb.update('openrgb'); };
-      $('#s-splash').onclick = (e) => { S.splash = flip(e.currentTarget); rgb.splash(S.splash); };
+      paintFeats();
     },
     live() {
       $('#s-orgb').textContent = ST.openrgb.msg; $('#s-sens').textContent = ST.sensors.msg;
-      const a = ST.autostart || {}, b = $('#s-auto');
-      b.setAttribute('aria-pressed', !!a.on); // the switch shows what Windows has, set by main after each change
-      b.disabled = !a.supported; b.style.opacity = a.supported ? '' : '.45';
-      if (!a.supported) $('#s-auto-t').textContent = 'Works in the installed app. Running from the code folder it stays off, for safety.';
+      liveFeats('s');
       $('#s-ver').textContent = ST.version ? `v${ST.version}` : '';
       const u = ST.update || {};
       if (u.kind && u.kind !== 'idle') $('#s-upd-t').textContent = u.text;
@@ -1085,31 +1073,71 @@ function tick() { // soft two-note chime when a row turns green
 const cfPending = new Map(); // name -> time Close all was pressed
 let cfData = null;
 const canClose = (x) => x.running && (x.closable || x.service);
+// ---------- feature cards: Settings and setup step 2 build the same five switches and the fan floor ----------
+// px keeps the IDs apart (s-conf in Settings, su-conf in setup), since Settings can sit under the open setup.
+const FI = {
+  conf: '<path d="M2 5h9l-2.5-2.5M14 11H5l2.5 2.5"/>',
+  auto: '<path d="M8 1.5v6"/><path d="M4.6 3.8a5.5 5.5 0 1 0 6.8 0"/>',
+  glass: '<rect x="2" y="2" width="9" height="9" rx="1.5"/><rect x="5" y="5" width="9" height="9" rx="1.5"/>',
+  splash: '<circle cx="8" cy="8" r="5.5" stroke-dasharray="22 13"/><circle cx="8" cy="8" r="1"/>',
+  apex: '<path d="M8 1.5 13.5 3.5v4c0 3.2-2.3 5.6-5.5 7-3.2-1.4-5.5-3.8-5.5-7v-4z"/><path d="m5.8 8 1.6 1.6L10.4 6.4"/>',
+  floor: '<path d="M2 13.5h12M4 11V8M8 11V4M12 11V6"/>',
+};
+function feats(px) {
+  const tg = (k, on, label) => `<button class="tg" id="${px}-${k}" aria-pressed="${on}" aria-label="${label}"></button>`;
+  const card = (k, name, ctl, text) => `<div class="card"><div class="chd"><span class="fi"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true">${FI[k]}</svg></span><span class="nm">${name}</span>${ctl}</div><p${k === 'auto' ? ` id="${px}-auto-t"` : ''}>${text}</p></div>`;
+  return `<div class="cards">${[
+    card('conf', 'Conflict check', tg('conf', S.closeConflicts !== false, 'Conflict check'), 'Asks to close NZXT CAM, G HUB, iCUE and L-Connect when they hold the same devices.'),
+    card('auto', 'Start with Windows', tg('auto', false, 'Start with Windows'), 'Opens in the tray when you sign in, without an admin prompt.'),
+    card('glass', 'Glass background', tg('glass', S.glass !== false, 'Glass background'), 'Windows 11 acrylic behind the window.'),
+    card('splash', 'Startup splash', tg('splash', S.splash !== false, 'Startup splash'), 'Logo and start-up steps while KelvinRGB loads.'),
+    card('apex', 'Apex guard', '<button class="tg" aria-pressed="true" disabled aria-label="Apex guard, always on"></button>', 'Always on. Hands lights and fans back while Apex or Easy Anti-Cheat runs.'),
+    card('floor', 'Fan floor', `<span class="mono sub">${FLOOR}%</span>`, 'No fan goes below this. Fans follow the BIOS when KelvinRGB closes.'),
+  ].join('')}</div>`;
+}
+function wireFeats(px) {
+  const flip = (b) => { const v = b.getAttribute('aria-pressed') !== 'true'; b.setAttribute('aria-pressed', v); paintFeats(); return v; };
+  $(`#${px}-auto`).onclick = (e) => { if (ST?.autostart?.supported) rgb.autostart(e.currentTarget.getAttribute('aria-pressed') !== 'true'); };
+  $(`#${px}-conf`).onclick = (e) => { S.closeConflicts = flip(e.currentTarget); rgb.closeConflicts(S.closeConflicts); };
+  $(`#${px}-glass`).onclick = (e) => { S.glass = flip(e.currentTarget); rgb.glass(S.glass); applyGlass(); };
+  $(`#${px}-splash`).onclick = (e) => { S.splash = flip(e.currentTarget); rgb.splash(S.splash); };
+}
+function liveFeats(px) {
+  const a = ST.autostart || {}, b = $(`#${px}-auto`);
+  if (!b) return;
+  b.setAttribute('aria-pressed', !!a.on); // the switch shows what Windows has, set by main after each change
+  b.disabled = !a.supported;
+  if (!a.supported) $(`#${px}-auto-t`).textContent = 'Works in the installed app. Running from the code folder it stays off, for safety.';
+  paintFeats();
+}
+function paintFeats() { // a card's icon turns cyan while its switch is on; Settings counts the five switches
+  $$('.card:has(.tg)').forEach((c) => c.classList.toggle('on', c.querySelector('.tg').getAttribute('aria-pressed') === 'true'));
+  const n = $('#s-count'); if (n) n.textContent = $$('#s-feats .tg[aria-pressed=true]').length + ' of 5 on';
+}
+
 // ---------- setup ----------
 // Shown once on first run, and at start whenever a piece is missing. Settings opens it any time.
-let suOpen = false, suMounted = false, suAuto = false;
+// Step 1: the three pieces. Step 2: the feature cards. It fills the window under the title bar.
+let suOpen = false, suAuto = false, suStep = 1;
 const setupNeeds = (s) => !s.setup.openrgb || !s.setup.pawnio || s.sensors.admin === false;
 function openSetup() {
   suOpen = true; $('#setup').hidden = false;
   rgb.setup('recheck');
-  if (!suMounted) { suMounted = true; mountFigures(); }
-  drawSetup(); $('#su-done').focus();
+  suGo(1); $('#su-next').focus({ preventScroll: true });
 }
 function closeSetup() {
   suOpen = false; $('#setup').hidden = true;
   if (!S.setupSeen) { S.setupSeen = true; rgb.setupSeen(); }
+  if (page === 'settings') go(page); // switches flipped in step 2 show in Settings
 }
-function mountFigures() {
-  HL.inject(document);
-  document.querySelectorAll('#setup [data-fig]').forEach((stage) => {
-    const f = FIGURES[stage.dataset.fig], out = stage.querySelector('.su-read');
-    stage.setAttribute('data-hairline', f.name); stage.setAttribute('role', 'img'); stage.setAttribute('aria-label', f.means);
-    const svg = HL.mk('svg', { viewBox: '0 0 400 320', 'aria-hidden': 'true' }, stage);
-    let t = null;
-    const read = { get textContent() { return t; }, set textContent(v) { t = String(v ?? ''); out.textContent = t; } };
-    f.mount({ stage, svg, read }, f.range[1]);
-    if (t === null) read.textContent = 'rest';
-  });
+function suGo(n) {
+  suStep = n;
+  if (n === 2) { $('#su-feats').innerHTML = feats('su'); wireFeats('su'); }
+  $('#su-step1').hidden = n !== 1; $('#su-step2').hidden = n !== 2;
+  $$('#su-dots button').forEach((b, i) => (i === n - 1 ? b.setAttribute('aria-current', 'step') : b.removeAttribute('aria-current')));
+  $('#su-back').hidden = n === 1;
+  $('#su-next').textContent = n === 1 ? 'Next' : 'Start KelvinRGB';
+  drawSetup();
 }
 function drawSetup() {
   if (!suOpen || !ST || !ST.setup) return;
@@ -1123,22 +1151,27 @@ function drawSetup() {
       : ['need', ST.sensors.ok ? 'No fan headers found' : 'Sensor service: ' + ST.sensors.msg, ''],
   };
   for (const [k, [s, t, b]] of Object.entries(rows)) {
-    const el = $('#setup [data-k=' + k + '] .su-status'), btn = el.querySelector('.btn');
+    const card = $('#setup [data-k=' + k + '].card'), el = card.querySelector('.su-status'), btn = el.querySelector('.btn');
+    card.classList.toggle('on', s === 'ok');
     el.dataset.s = s; el.querySelector('.t').textContent = t;
-    btn.textContent = b; btn.hidden = !b; btn.disabled = !!ST.guard; btn.classList.toggle('p', s === 'need');
+    btn.textContent = b; btn.hidden = !b; btn.disabled = !!ST.guard;
   }
   const au = ST.autostart || {};
-  $('#su-auto').hidden = !au.supported; // installed app only, like Settings
-  $('#su-auto-tg').setAttribute('aria-pressed', !!au.on);
+  const on = { openrgb: !!x.openrgb, pawnio: !!x.pawnio, fans: n > 0, sensors: !!ST.sensors.ok && ST.sensors.admin !== false, apex: true, auto: !!au.on };
+  const tiles = $$('#su-tiles .tile');
+  tiles.forEach((t) => t.classList.toggle('on', on[t.dataset.k]));
+  $('#su-cap').textContent = tiles.filter((t) => on[t.dataset.k]).length + ' of 6 on';
+  if (suStep === 2) liveFeats('su');
   $('#su-what-pawnio').textContent = 'Kernel driver from pawnio.eu · 3.4 MB · ' + (x.bundled ? 'ships with KelvinRGB' : 'opens the download page') + ' · GPL-2, source at github.com/namazso/PawnIO · asks Windows for admin once';
   const left = Object.values(rows).filter((r) => r[0] === 'need').length;
   $('#su-sub').textContent = ST.guard ? 'Apex or Easy Anti-Cheat is running. Setup waits until the game closes.'
-    : left ? (left === 1 ? 'One needs' : left + ' need') + ' your attention on this PC. Each card says what it is and why KelvinRGB needs it.'
+    : left ? 'Each one is optional. Install what you want and its part of KelvinRGB comes alive right away.'
     : 'Everything is in place. You can open this again from Settings.';
 }
 $('#setup').addEventListener('click', (e) => { const b = e.target.closest('[data-act]'); if (b && !b.disabled) rgb.setup(b.dataset.act); });
-$('#su-done').onclick = closeSetup;
-$('#su-auto-tg').onclick = (e) => rgb.autostart(e.currentTarget.getAttribute('aria-pressed') !== 'true');
+$$('#su-dots button').forEach((b, i) => (b.onclick = () => suGo(i + 1)));
+$('#su-back').onclick = () => suGo(1);
+$('#su-next').onclick = () => (suStep === 1 ? suGo(2) : closeSetup());
 $('#setup').addEventListener('keydown', (e) => { if (e.key === 'Escape') closeSetup(); });
 addEventListener('focus', () => { if (suOpen) rgb.setup('recheck'); }); // back from the browser after a download
 
@@ -1218,5 +1251,5 @@ rgb.get().then((r) => {
   rgb.onState(onState);
   rgb.onLeds((m) => { if (page === 'lighting') pages.lighting.paintStrips(m); });
   // the tray menu changed something: take main's copy and redraw
-  rgb.onSettings((s) => { S = s; applyGlass(); footer(); if (page === 'lighting' || page === 'settings') go(page); if (page === 'home') pages.home.live(); });
+  rgb.onSettings((s) => { S = s; applyGlass(); footer(); if (page === 'lighting' || page === 'settings') go(page); if (page === 'home') pages.home.live(); if (suOpen && suStep === 2) suGo(2); });
 });
