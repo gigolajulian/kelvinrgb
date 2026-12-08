@@ -248,25 +248,53 @@ footer { display: flex; align-items: center; gap: 18px; padding: 12px 22px; bord
 .sheet li.on .state { color: var(--soft); }
 .sheet li { min-height: 46px; }
 .cf-actions { margin-top: 8px; }
-/* Setup: the first-run sheet, three cards with a hairline figure each */
-.sheet.wide { width: min(940px, calc(100% - 48px)); max-height: calc(100% - 48px); overflow: auto; }
-.su-parts { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; margin-top: 6px; }
-.su-part { display: flex; flex-direction: column; gap: 8px; padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: rgba(255,255,255,.035); }
-.su-stage { position: relative; border: 1px solid var(--line); border-radius: 9px; background: #121417; overflow: hidden; --hl-plate: #121417; --hl-hi: var(--acc); }
-.su-read { position: absolute; top: 9px; right: 11px; z-index: 1; font: 11px/1 var(--mono); color: var(--soft); font-variant-numeric: tabular-nums; pointer-events: none; }
-.su-part h3 { margin: 2px 0 0; font-size: 15px; font-weight: 500; display: flex; align-items: baseline; gap: 8px; }
-.su-part h3 .lbl { font-size: 10px; }
-.su-part .sub { margin: 0; }
-.su-what { font-family: var(--mono); font-size: 11px; color: var(--dim); line-height: 1.6; }
-.su-status { margin-top: auto; display: flex; align-items: center; gap: 10px; min-height: 34px; font-size: 13px; }
-.su-status .dot { width: 8px; height: 8px; background: var(--dim); transition: background-color .25s; }
+/* Setup (first run, Settings > Setup): a full-window split under the title bar. Left: six tiles that turn cyan as pieces come on. */
+.app:has(#setup:not([hidden])) :is(.body, footer) { display: none; }
+.fr { flex: 1; display: grid; grid-template-columns: 42% 1fr; min-height: 0; }
+.fr-l { background: rgba(10,11,12,.3); border-right: 1px solid var(--line); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 26px; }
+.tiles { display: grid; grid-template-columns: repeat(3, 92px); gap: 22px; }
+.tile { width: 92px; height: 92px; border-radius: 22px; background: var(--glass); border: 1px solid var(--line); box-shadow: inset 0 1px 0 rgba(255,255,255,.05); display: grid; place-items: center; color: var(--dim); transition: color .25s, background .25s; }
+.tile.on { color: var(--acc); background: rgba(255,255,255,.07); }
+.tile svg { width: 34px; height: 34px; }
+.fr-l .cap { font: 11px var(--mono); letter-spacing: .08em; color: var(--soft); text-transform: uppercase; }
+.fr-r { display: flex; flex-direction: column; padding: 64px 64px 24px; min-height: 0; overflow-y: auto; }
+.su-step { display: contents; }
+.fr-r h2 { margin: 0 0 12px; font-size: 38px; font-weight: 400; letter-spacing: -.015em; line-height: 1.15; }
+.cards { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.cards.parts { grid-template-columns: 1fr; }
+main .cards { grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); }
+.card { background: var(--glass); border: 1px solid var(--line); border-radius: 12px; box-shadow: inset 0 1px 0 rgba(255,255,255,.05); padding: 16px 18px 18px; display: flex; flex-direction: column; gap: 8px; }
+.card .chd { display: flex; align-items: center; gap: 12px; }
+.card .fi { width: 30px; height: 30px; border-radius: 8px; background: var(--glass2); display: grid; place-items: center; color: var(--soft); flex: none; transition: color .25s; }
+.card.on .fi { color: var(--acc); }
+.card .nm { font-size: 15px; font-weight: 500; flex: 1; }
+.card p { margin: 0; color: var(--soft); font-size: 13px; line-height: 1.45; }
+.card .what { font: 11px/1.5 var(--mono); color: var(--soft); }
+.su-status { display: flex; align-items: center; gap: 8px; margin-top: 4px; font-size: 12.5px; color: var(--soft); }
+.su-status .t { flex: 1; }
+.su-status .dot { transition: background-color .25s; }
 .su-status[data-s=ok] .dot { background: var(--ok); }
 .su-status[data-s=need] .dot { background: var(--warn); }
-.su-note { font-size: 12px; color: var(--dim); }
-/* Start with Windows, offered on first run (#27) */
-.su-auto { display: flex; align-items: center; gap: 14px; margin-top: 12px; padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: rgba(255,255,255,.035); }
-.su-auto .grow { display: flex; flex-direction: column; gap: 2px; }
-.su-auto .t { font-size: 15px; font-weight: 500; }
+.fr .foot { margin-top: auto; display: flex; align-items: center; gap: 16px; padding-top: 22px; }
+.fr .hint { display: flex; align-items: center; gap: 10px; color: var(--soft); font-size: 13.5px; margin-top: 20px; }
+.fr .hint svg { flex: none; }
+.btn.lg { height: 40px; padding: 0 20px; font-size: 14px; }
+.dots { display: flex; gap: 8px; align-items: center; }
+.dots button { width: 6px; height: 6px; padding: 0; border-radius: 50%; border: 0; background: var(--dim); }
+.dots button[aria-current=step] { background: var(--ink); width: 8px; height: 8px; }
+/* the 900x600 minimum window: smaller type and tiles, the right panel scrolls */
+@media (max-width: 1100px), (max-height: 720px) {
+  .fr { grid-template-columns: 30% 1fr; }
+  .fr-r { padding: 36px 32px 24px; }
+  .fr-r h2 { font-size: 28px; }
+  .card { padding: 11px 14px 12px; gap: 5px; }
+  .fr .hint { margin-top: 12px; }
+  .fr .foot { padding-top: 12px; }
+  .tiles { grid-template-columns: repeat(2, 72px); gap: 16px; }
+  .tile { width: 72px; height: 72px; border-radius: 18px; }
+}
+/* Settings: section labels over the feature cards and the system rows */
+.sec { display: flex; align-items: baseline; gap: 12px; margin-top: 6px; }
 @keyframes sheet-in { from { opacity: 0; transform: translateY(6px); } }
 @media (prefers-reduced-motion: reduce) { *, .sheet { transition: none !important; animation: none !important; } }
 
