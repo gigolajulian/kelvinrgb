@@ -105,3 +105,12 @@ test('sidecar: a planned stop or another program under that PID is never killed'
     } finally { s.p.kill(); }
   }
 });
+
+test('sidecar: a header another tool overwrote gets rewritten, a fresh or matching one does not', () => {
+  const drift = (...a) => execFileSync(exe, ['drift', ...a.map(String)]).toString().trim();
+  assert.strictEqual(drift(1, 31, 31, 60), 'True');   // we hold 31%, the header reads 60%
+  assert.strictEqual(drift(1, 31, 31, 32.5), 'False'); // register rounding
+  assert.strictEqual(drift(1, 31, 40, 60), 'False');  // a new duty writes anyway
+  assert.strictEqual(drift(0, 31, 31, 60), 'False');  // BIOS has the header
+  assert.strictEqual(drift(1, 31, 31, '-'), 'False');
+});

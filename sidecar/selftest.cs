@@ -2,6 +2,7 @@
 // Fake fans: "set" touches one, restoreAll prints how many went back. Modes:
 //   pump <watchdogMs>   run the real loop; "crash" makes the next tick throw, "child <pid> <name>" sets the OpenRGB stand-in
 //   boot <uptimeMs>     print the boot time pump.cs works out, as UTC ticks
+//   drift <sw> <held> <want> <read>   print whether a set header has drifted (Pump.Drifted)
 using System;
 using System.Threading;
 
@@ -11,6 +12,12 @@ static class SelfTest
 
     static int Main(string[] args)
     {
+        if (args[0] == "drift")
+        {
+            // software, held, want, read ("-" for no reading)
+            Console.WriteLine(Pump.Drifted(args[1] == "1", float.Parse(args[2]), float.Parse(args[3]), args[4] == "-" ? (float?)null : float.Parse(args[4])));
+            return 0;
+        }
         if (args[0] == "boot")
         {
             Console.WriteLine(Pump.BootTime(new DateTime(2026, 1, 31, 0, 0, 0, DateTimeKind.Utc), ulong.Parse(args[1])).Ticks);

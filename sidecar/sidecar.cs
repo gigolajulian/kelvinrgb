@@ -139,7 +139,12 @@ static class Core
         float v = (float)Math.Max(floor, Math.Min(100, duty));
         if (hub != null && hub.Has(id)) hub.Set(id, (int)Math.Round(v));
         else if (id == null || !Controls.TryGetValue(id, out s)) { Log("unknown control " + id); return; }
-        else s.Control.SetSoftware(v);
+        else
+        {
+            // Nudge by a hundredth so the library writes again; the register gets the same byte.
+            if (Pump.Drifted(s.Control.ControlMode == ControlMode.Software, s.Control.SoftwareValue, v, s.Value)) { Log("reasserting " + s.Name + ": read " + s.Value + "%, want " + v + "%"); v += 0.01f; }
+            s.Control.SetSoftware(v);
+        }
         if (Touched.Add(id)) WriteMarker();
     }
 
