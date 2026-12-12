@@ -12,6 +12,9 @@ static class Pump
 
     // Uptime as 64-bit ms: Environment.TickCount wraps after 24.9 days, which made a later restart look like a new boot.
     public static DateTime BootTime() { return BootTime(DateTime.UtcNow, GetTickCount64()); }
+    // LibreHardwareMonitor skips the write when asked for the duty it already holds, so a header the BIOS or another
+    // tool overwrote would stay wrong. True when the header reads more than 3 points off a duty we already set.
+    public static bool Drifted(bool software, float held, float want, float? read) { return software && held == want && read.HasValue && Math.Abs(read.Value - want) > 3; }
     public static DateTime BootTime(DateTime utcNow, ulong uptimeMs) { return utcNow - TimeSpan.FromMilliseconds(uptimeMs); }
 
     // Exception or process exit -> fans back.
