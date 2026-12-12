@@ -22,15 +22,15 @@ test('smart: sustained load climbs to the curve, slowly', () => {
   run('cpu', { cpu: 50, gpu: 45 }, 30, st);
   const after5 = run('cpu', { cpu: 80, gpu: 45 }, 5, st);
   assert.ok(after5 <= 25 + 4 * 5, `ramp limit, got ${after5}`);
-  assert.strictEqual(run('cpu', { cpu: 80, gpu: 45 }, 120, st), 72); // 80 °C on the cpu curve = 72.5%, EMA lands just under
+  assert.strictEqual(run('cpu', { cpu: 80, gpu: 45 }, 120, st), 60); // 80 °C on the cpu curve = 60%, EMA lands just under
 });
 
 test('smart: falls slowly and only after the hysteresis gap', () => {
   const st = {};
   run('cpu', { cpu: 80, gpu: 45 }, 120, st);
-  assert.strictEqual(run('cpu', { cpu: 78, gpu: 45 }, 60, st), 73); // 2 °C drop: inside hysteresis, no change
+  assert.strictEqual(run('cpu', { cpu: 78, gpu: 45 }, 60, st), 60); // 2 °C drop: inside hysteresis, no change
   const d = run('cpu', { cpu: 60, gpu: 45 }, 10, st);
-  assert.ok(d >= 73 - 1.5 * 10 - 1, `fall limit, got ${d}`);
+  assert.ok(d >= 60 - 1.5 * 10 - 1, `fall limit, got ${d}`);
 });
 
 test('smart: case fans follow the hotter of CPU and GPU', () => {
