@@ -37,7 +37,7 @@ README.md has build, release and signing steps. BASELINE.md has the production c
 - Copy screenshot button and Ctrl+Shift+S (#45). Apex guard uses a resident process lister (#51).
 
 ## Open
-- Open PRs: #63 and #65, Dependabot bumps (cross-spawn, electron 45.6.2). GitHub reports 25 Dependabot alerts on `main`.
+- No open PRs. Dependabot #63 (cross-spawn 7.1.2) and #65 (electron 45.6.2) merged 2026-12-12; the next release ships electron 45.6.2. GitHub reported 25 Dependabot alerts before those merges.
 - The CPU runs 74-77 °C at light load: cleaning the Wraith cooler and replacing the thermal paste would cut fan noise more than any curve.
 - Drift fix not seen on real hardware yet.
 - Main checkout untracked: `mock/deskbox/`, `scripts/rgb-off.py` (Julian decides). Worktree `.claude/worktrees/home` on `home/quick` is merged and 148 behind. Many merged local branches remain.
