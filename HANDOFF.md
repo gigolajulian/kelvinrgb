@@ -8,7 +8,7 @@ README.md has build, release and signing steps. BASELINE.md has the production c
 - One writer per folder at a time. Work in a worktree from `origin/main`; the main checkout was pulled to `main` on 2026-12-12.
 
 ## Release
-- Latest: **v1.2.20** (2026-12-12), installed on this PC. Every release since 1.2.x is signed (Windows Hello key, ed25519 recovery key); the app installs only signed updates (#28, #50, #59).
+- Latest: **v1.2.21** (2026-12-12, electron 45.6.2), installed on this PC. Every release since 1.2.x is signed (Windows Hello key, ed25519 recovery key); the app installs only signed updates (#28, #50, #59).
 - Ship: PR, merge, `npm run dist`, `gh release create vX.Y.Z` with the exe and blockmap (`GH_TOKEN=$KELVINRGB_GH_TOKEN`), then `npm run sign -- --upload` (Windows Hello prompt).
 - Install on this PC without the UI: `KelvinRGB.exe --quit`, wait for it to exit, then `setup.exe /S` (exit 2 means the app was still running). Start it with `schtasks /run /tn KelvinRGB` (runs elevated).
 - Log: `%APPDATA%\KelvinRGB\log.txt`, reset on every launch. Settings: `%APPDATA%\KelvinRGB\settings.json`.
@@ -37,7 +37,7 @@ README.md has build, release and signing steps. BASELINE.md has the production c
 - Copy screenshot button and Ctrl+Shift+S (#45). Apex guard uses a resident process lister (#51).
 
 ## Open
-- No open PRs. Dependabot #63 (cross-spawn 7.1.2) and #65 (electron 45.6.2) merged 2026-12-12; the next release ships electron 45.6.2. GitHub reported 25 Dependabot alerts before those merges.
+- No open PRs. Dependabot #63 (cross-spawn 7.1.2) and #65 (electron 45.6.2) merged 2026-12-12. GitHub reported 25 Dependabot alerts before those merges.
 - The CPU runs 74-77 °C at light load: cleaning the Wraith cooler and replacing the thermal paste would cut fan noise more than any curve.
 - Drift fix not seen on real hardware yet.
 - Main checkout untracked: `mock/deskbox/`, `scripts/rgb-off.py` (Julian decides). Worktree `.claude/worktrees/home` on `home/quick` is merged and 148 behind. Many merged local branches remain.
