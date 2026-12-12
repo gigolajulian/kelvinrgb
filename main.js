@@ -344,7 +344,8 @@ function driveFans() {
     if (f.mode === 'smart') {
       const st = smartState.get(c.id) || {};
       smartState.set(c.id, st);
-      send({ cmd: 'set', id: c.id, duty: Smart.step(st, f.role, temps, dt, FLOOR) });
+      const duty = Smart.step(st, f.role, temps, dt, FLOOR);
+      send(duty == null ? { cmd: 'auto', id: c.id } : { cmd: 'set', id: c.id, duty });
       continue;
     }
     const temp = sensorValue(f.sensor);

@@ -49,18 +49,35 @@ test('smart: picks Tctl and GPU hotspot, ignores 0 °C', () => {
     { type: 'Cpu', sensors: [{ type: 'Temperature', name: 'Core (Tctl/Tdie)', value: 81 }] },
     { type: 'GpuAmd', sensors: [{ type: 'Temperature', name: 'GPU Core', value: 52 }, { type: 'Temperature', name: 'GPU Hot Spot', value: 63 }] },
   ];
-  assert.deepStrictEqual(pickTemps(hw), { cpu: 81, gpu: 63 });
+  assert.deepStrictEqual(pickTemps(hw), { cpu: 81, gpu: 63, chipset: null });
+  hw.push({ type: 'SuperIO', sensors: [{ type: 'Temperature', name: 'CPU', value: 70 }, { type: 'Temperature', name: 'Chipset', value: 72.5 }] });
+  assert.strictEqual(pickTemps(hw).chipset, 72.5);
   hw[0].sensors[0].value = 0;
   assert.strictEqual(pickTemps(hw).cpu, null);
 });
 
-test('smart: roles from header names, chipset left alone', () => {
+test('smart: roles from header names', () => {
   assert.strictEqual(roleOf('CPU Fan'), 'cpu');
   assert.strictEqual(roleOf('Chassis Fan #1'), 'case');
-  assert.strictEqual(roleOf('Chipset Fan'), null);
+  assert.strictEqual(roleOf('Chipset Fan'), 'chipset');
+});
+
+test('smart: chipset fan follows the chipset sensor only', () => {
+  const { CURVES } = require('../lib/smart');
+  const cool = CURVES.chipset[0][0] - 5, hot = CURVES.chipset.at(-1)[0] + 2;
+  assert.strictEqual(run('chipset', { cpu: 95, gpu: 95, chipset: cool }, 30), 25);
+  assert.strictEqual(run('chipset', { cpu: 40, gpu: 40, chipset: hot }, 60), 100);
+});
+
+test('smart: chipset fan with no chipset sensor goes back to the BIOS', () => {
+  const st = {};
+  run('chipset', { cpu: 60, gpu: 60, chipset: 70 }, 10, st);
+  assert.strictEqual(step(st, 'chipset', { cpu: 60, gpu: 60, chipset: null }, 1, 25), null);
+  assert.strictEqual(st.duty, null);
 });
 
 test('smart: validate keeps role, defaults to case, needs no points', () => {
   assert.strictEqual(V.fan({ mode: 'smart', role: 'cpu' }, 25).role, 'cpu');
   assert.strictEqual(V.fan({ mode: 'smart', role: 'rm' }, 25).role, 'case');
+  assert.strictEqual(V.fan({ mode: 'smart', role: 'chipset' }, 25).role, 'chipset');
 });
