@@ -33,6 +33,7 @@ function pick(hwType, type, nameRe) {
 }
 const cpuTemp = () => pick(/^Cpu$/, 'Temperature', /Tctl|Package|Tdie/);
 const gpuTemp = () => pick(/^Gpu/, 'Temperature', /GPU Core|Edge/);
+const chipsetTemp = () => sensors().find((s) => /^(SuperIO|EmbeddedController)$/.test(s.hwType) && s.type === 'Temperature' && s.name === 'Chipset' && s.value > 0) || null;
 const memLoad = () => pick(/^Memory$/, 'Load', /^Memory$/);
 const memUsed = () => pick(/^Memory$/, 'Data', /Memory Used|Used Memory/);
 const cpuLoad = () => pick(/^Cpu$/, 'Load', /CPU Total/);
@@ -67,8 +68,8 @@ const reading = () => !!ST && !ST.sensors.ok && ST.sensors.msg === 'reading sens
 const sensorById = (id) => sensors().find((s) => s.id === id) || null;
 // Who drives this fan now (#26): another fan app, KelvinRGB, the hub's own default, or the BIOS.
 const fanApp = (c) => (ST.fanApps || []).find((a) => a.scope === 'all' || a.scope === (c.kind === 'hub' ? 'hub' : 'board'));
-// Same rule as roleOf in lib/smart.js: the chipset fan stays on the BIOS, CPU headers follow the CPU, the rest are case fans.
-const smartRole = (c) => (/chipset/i.test(c.name) ? null : /cpu/i.test(c.name) ? 'cpu' : 'case');
+// Same rule as roleOf in lib/smart.js: the chipset fan follows the chipset, CPU headers follow the CPU, the rest are case fans.
+const smartRole = (c) => (/chipset/i.test(c.name) ? 'chipset' : /cpu/i.test(c.name) ? 'cpu' : 'case');
 const modeName = (f) => (f.mode === 'fixed' ? `Fixed ${f.fixed}%` : f.mode === 'smart' ? 'Smart' : 'Curve');
 function fanOwner(c) {
   const f = S.fans[c.id], app = fanApp(c), mine = f && f.mode !== 'bios';
@@ -262,7 +263,7 @@ const pages = {
       const apps = [...new Set((ST.fanApps || []).map((a) => a.label))].join(', ');
       $('#h-fan-s').textContent = !fans.length || ST.guard ? fanHelp()
         : !set ? `No curves set: ${apps || 'BIOS'} in control`
-        : `${cur === 'Smart' && !apps ? `Smart on ${fans.filter(smartRole).length} fans, follows CPU and GPU` : cur && !apps ? `${cur} on all ${fans.length} fans` : `KelvinRGB drives ${set} of ${fans.length} fans`}${apps ? ` · ${apps} running` : ''} · never below ${FLOOR}%`;
+        : `${cur === 'Smart' && !apps ? `Smart on ${fans.filter(smartRole).length} fans, follows CPU, GPU and chipset` : cur && !apps ? `${cur} on all ${fans.length} fans` : `KelvinRGB drives ${set} of ${fans.length} fans`}${apps ? ` · ${apps} running` : ''} · never below ${FLOOR}%`;
       $('#h-fan-l').innerHTML = fans.map((c, i) => {
         const duty = c.value >= 0 ? Math.round(c.value) : null;
         return `<div class="${fanEmpty(c) ? 'empty' : ''}" title="${esc(fanOwner(c))}"><span class="k">${esc(fanName(c))}</span><span class="v">${fanEmpty(c) ? 'empty' : rpms[i] != null ? `${rpms[i]} rpm` : ''}</span><span class="meter"><i style="width:${duty ?? 0}%"></i></span><span class="v p">${duty != null ? duty + '%' : '-'}</span></div>`;
@@ -834,7 +835,7 @@ const pages = {
         <div class="g" style="padding:8px" id="c-list"></div>
         <div class="g" style="display:flex;flex-direction:column;gap:14px">
           <div class="row" style="flex-wrap:wrap"><div style="flex:1"><div style="font-size:16px;font-weight:500">${esc(fanName(c))}</div><div class="sub" id="c-sub"></div></div>${seg('mode', [['smart', 'Smart'], ['curve', 'Curve'], ['fixed', 'Fixed'], ['bios', c.kind === 'hub' ? 'Hub 100%' : 'BIOS']], f.mode)}</div>
-          <div class="row" id="c-smart" style="flex-wrap:wrap;gap:14px" ${f.mode === 'smart' ? '' : 'hidden'}>${seg('role', [['cpu', 'CPU fan'], ['case', 'Case fan']], f.role || smartRole(c) || 'case')}<span class="sub" id="c-smart-s"></span></div>
+          <div class="row" id="c-smart" style="flex-wrap:wrap;gap:14px" ${f.mode === 'smart' ? '' : 'hidden'}>${smartRole(c) === 'chipset' ? '' : seg('role', [['cpu', 'CPU fan'], ['case', 'Case fan']], f.role || smartRole(c) || 'case')}<span class="sub" id="c-smart-s"></span></div>
           <svg class="curve" id="c-svg" viewBox="-36 -10 476 236" role="img" aria-label="Fan curve: temperature to fan speed"></svg>
           <span class="lbl" id="c-hint">drag points · double click to add · right click to remove</span>
           <div id="c-fixed" ${f.mode === 'fixed' ? '' : 'hidden'}>${slider('c-fixed-r', 'fixed speed', FLOOR, 100, f.fixed ?? 50, `${f.fixed ?? 50}%`)}</div>
@@ -863,7 +864,6 @@ const pages = {
         const { id: _, ...cfg } = f;
         for (const x of ST.controls) {
           const keep = S.fans[x.id]?.label, role = cfg.mode === 'smart' && smartRole(x);
-          if (cfg.mode === 'smart' && !role) continue; // Smart leaves the chipset fan where it is
           S.fans[x.id] = { ...structuredClone(cfg), ...(role ? { role } : {}), ...(keep ? { label: keep } : {}) };
           rgb.fan(x.id, S.fans[x.id]);
         }
@@ -878,7 +878,7 @@ const pages = {
       $('#c-smart').hidden = !smart;
       $('#c-hint').hidden = smart || f.mode !== 'curve';
       $$('.c-man').forEach((el) => (el.hidden = smart));
-      $('#c-smart-s').textContent = f.role === 'cpu' ? 'follows CPU temperature' : 'follows the hotter of CPU and GPU hotspot';
+      $('#c-smart-s').textContent = f.role === 'chipset' ? 'follows chipset temperature, BIOS if the board has no chipset sensor' : f.role === 'cpu' ? 'follows CPU temperature' : 'follows the hotter of CPU and GPU hotspot';
     },
     dirty() {
       const { id, ...cfg } = this.edit;
@@ -887,7 +887,7 @@ const pages = {
     drawCurve() {
       const ed = this.edit, smart = ed.mode === 'smart' && SMART;
       // Smart draws its fixed curve (case fans: the CPU half; the GPU hotspot half is in the sub line) and can't be dragged.
-      const f = smart ? { ...ed, shape: 'linear', points: SMART[ed.role === 'cpu' ? 'cpu' : 'caseCpu'], sensor: cpuTemp() && cpuTemp().id } : ed;
+      const f = smart ? { ...ed, shape: 'linear', points: SMART[ed.role === 'chipset' ? 'chipset' : ed.role === 'cpu' ? 'cpu' : 'caseCpu'], sensor: (ed.role === 'chipset' ? chipsetTemp() : cpuTemp())?.id } : ed;
       const X = (t) => ((t - 20) / 80) * 400, Y = (d) => 200 - d * 2;
       const pts = [...f.points].sort((a, b) => a[0] - b[0]);
       const line = [];
