@@ -6,6 +6,7 @@ const path = require('node:path');
 const readline = require('node:readline');
 const { Client } = require('openrgb-sdk');
 const M = require('./lib/math');
+const Smart = require('./lib/smart');
 const C = require('./lib/conflicts');
 const H = require('./lib/hue');
 const V = require('./lib/validate');
@@ -328,13 +329,24 @@ function sensorValue(id) {
   return null;
 }
 
+const smartState = new Map(); // control id -> smoothing state (lib/smart.js)
+let smartAt = 0;
 function driveFans() {
+  const now = Date.now(), dt = Math.min(5, smartAt ? (now - smartAt) / 1000 : 1), temps = Smart.pickTemps(state.hw);
+  smartAt = now;
   for (const c of state.controls) {
     const f = settings.fans[c.id];
+    if (!f || f.mode !== 'smart') smartState.delete(c.id);
     // Another fan app drives this header: two writers make the fan hunt, so KelvinRGB lets go until it closes (#26).
     const other = C.fanAppFor(state.fanApps, c.kind);
     if (!f || f.mode === 'bios' || other) { if (c.ours) send({ cmd: 'auto', id: c.id }); continue; }
     if (f.mode === 'fixed') { send({ cmd: 'set', id: c.id, duty: f.fixed ?? 50 }); continue; }
+    if (f.mode === 'smart') {
+      const st = smartState.get(c.id) || {};
+      smartState.set(c.id, st);
+      send({ cmd: 'set', id: c.id, duty: Smart.step(st, f.role, temps, dt, FLOOR) });
+      continue;
+    }
     const temp = sensorValue(f.sensor);
     // Lost the sensor: run the fan hard rather than guess.
     const duty = temp == null ? 100 : M.curveDuty(f.points, temp, f.shape);
@@ -496,7 +508,7 @@ const ours = (e) => !!win && e.sender === win.webContents && (e.senderFrame?.url
 const on = (ch, fn) => ipcMain.on(ch, (e, ...a) => { if (ours(e)) fn(...a); else log(`ipc: dropped ${ch}`); });
 const hasDevice = (k) => state.devices.some((d) => d.key === k);
 const hasFan = (id) => state.controls.some((c) => c.id === id);
-ipcMain.handle('get', (e) => (ours(e) ? { settings, state, floor: FLOOR } : null));
+ipcMain.handle('get', (e) => (ours(e) ? { settings, state, floor: FLOOR, smart: Smart.CURVES } : null));
 // Copy screenshot (#27): the window runs as admin, so screenshot tools that don't get no hotkeys while it has focus.
 // This copies the page to the clipboard instead, on the solid background (the glass would paste as see-through).
 ipcMain.handle('shot', async (e) => {

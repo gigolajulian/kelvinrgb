@@ -3,6 +3,7 @@
 let S;            // settings (local copy, sent back to main on change)
 let ST;           // latest state from main
 let FLOOR = 25;
+let SMART = null; // Smart mode curves from lib/smart.js, sent by main
 let page = 'home';
 const history = new Map(); // sensor id -> last 60 values (1 min)
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -66,10 +67,13 @@ const reading = () => !!ST && !ST.sensors.ok && ST.sensors.msg === 'reading sens
 const sensorById = (id) => sensors().find((s) => s.id === id) || null;
 // Who drives this fan now (#26): another fan app, KelvinRGB, the hub's own default, or the BIOS.
 const fanApp = (c) => (ST.fanApps || []).find((a) => a.scope === 'all' || a.scope === (c.kind === 'hub' ? 'hub' : 'board'));
+// Same rule as roleOf in lib/smart.js: the chipset fan stays on the BIOS, CPU headers follow the CPU, the rest are case fans.
+const smartRole = (c) => (/chipset/i.test(c.name) ? null : /cpu/i.test(c.name) ? 'cpu' : 'case');
+const modeName = (f) => (f.mode === 'fixed' ? `Fixed ${f.fixed}%` : f.mode === 'smart' ? 'Smart' : 'Curve');
 function fanOwner(c) {
   const f = S.fans[c.id], app = fanApp(c), mine = f && f.mode !== 'bios';
-  if (app) return mine ? `${app.label} (your ${f.mode === 'fixed' ? 'setting' : 'curve'} waits)` : app.label;
-  if (mine) return `KelvinRGB · ${f.mode === 'fixed' ? `Fixed ${f.fixed}%` : 'Curve'}`;
+  if (app) return mine ? `${app.label} (your ${f.mode === 'fixed' ? 'setting' : f.mode === 'smart' ? 'Smart mode' : 'curve'} waits)` : app.label;
+  if (mine) return `KelvinRGB · ${modeName(f)}`;
   return c.kind === 'hub' ? 'Hub default' : c.ours ? 'BIOS · held 100% until reboot' : 'BIOS';
 }
 // A header asked for 30% or more that reads 0 rpm has nothing plugged in.
@@ -171,7 +175,7 @@ const pages = {
         </div>
         <div class="g hq" id="h-fan">
           <div class="row"><span class="lbl grow">fans</span><button class="btn" data-go="fans">Curves</button></div>
-          ${seg('preset', Object.keys(PRESETS).map((p) => [p, p]), '')}
+          ${seg('preset', [['Smart', 'Smart'], ...Object.keys(PRESETS).map((p) => [p, p])], '')}
           <div class="sub" id="h-fan-s"></div>
           <div class="hl" id="h-fan-l"></div>
         </div>
@@ -193,6 +197,11 @@ const pages = {
     preset(name) {
       for (const c of ST.controls) {
         const cur = S.fans[c.id] || {};
+        if (name === 'Smart') {
+          const role = smartRole(c);
+          if (role) { S.fans[c.id] = { fixed: 50, shape: 'smooth', points: PRESETS.Balanced, ...cur, mode: 'smart', role }; rgb.fan(c.id, S.fans[c.id]); }
+          continue;
+        }
         S.fans[c.id] = { fixed: 50, ...cur, mode: 'curve', shape: cur.shape || 'smooth', points: structuredClone(PRESETS[name]), sensor: cur.sensor || (cpuTemp() && cpuTemp().id) };
         rgb.fan(c.id, S.fans[c.id]);
       }
@@ -246,13 +255,14 @@ const pages = {
         return `<button class="chip" data-go="lighting"><span class="sw" style="background:${zoneColor(d, z)}"></span>${esc(g.name)}${g.devs.length > 1 ? ` × ${g.devs.length}` : ''}</button>`;
       }).join(''));
 
-      const cur = fans.length ? Object.keys(PRESETS).find((p) => fans.every((c) => S.fans[c.id]?.mode === 'curve' && JSON.stringify(S.fans[c.id].points) === JSON.stringify(PRESETS[p]))) : null;
+      const smartAll = fans.length && fans.every((c) => !smartRole(c) || S.fans[c.id]?.mode === 'smart');
+      const cur = smartAll ? 'Smart' : fans.length ? Object.keys(PRESETS).find((p) => fans.every((c) => S.fans[c.id]?.mode === 'curve' && JSON.stringify(S.fans[c.id].points) === JSON.stringify(PRESETS[p]))) : null;
       $$('#h-fan [data-v]').forEach((b) => { b.setAttribute('aria-pressed', b.dataset.v === cur); b.disabled = !fans.length || !!ST.guard; });
       const set = fans.filter((c) => S.fans[c.id] && S.fans[c.id].mode !== 'bios' && !fanApp(c)).length;
       const apps = [...new Set((ST.fanApps || []).map((a) => a.label))].join(', ');
       $('#h-fan-s').textContent = !fans.length || ST.guard ? fanHelp()
         : !set ? `No curves set: ${apps || 'BIOS'} in control`
-        : `${cur && !apps ? `${cur} on all ${fans.length} fans` : `KelvinRGB drives ${set} of ${fans.length} fans`}${apps ? ` · ${apps} running` : ''} · never below ${FLOOR}%`;
+        : `${cur === 'Smart' && !apps ? `Smart on ${fans.filter(smartRole).length} fans, follows CPU and GPU` : cur && !apps ? `${cur} on all ${fans.length} fans` : `KelvinRGB drives ${set} of ${fans.length} fans`}${apps ? ` · ${apps} running` : ''} · never below ${FLOOR}%`;
       $('#h-fan-l').innerHTML = fans.map((c, i) => {
         const duty = c.value >= 0 ? Math.round(c.value) : null;
         return `<div class="${fanEmpty(c) ? 'empty' : ''}" title="${esc(fanOwner(c))}"><span class="k">${esc(fanName(c))}</span><span class="v">${fanEmpty(c) ? 'empty' : rpms[i] != null ? `${rpms[i]} rpm` : ''}</span><span class="meter"><i style="width:${duty ?? 0}%"></i></span><span class="v p">${duty != null ? duty + '%' : '-'}</span></div>`;
@@ -823,14 +833,15 @@ const pages = {
       ${c ? `<div class="grid" style="grid-template-columns:270px minmax(0,1fr);align-items:start">
         <div class="g" style="padding:8px" id="c-list"></div>
         <div class="g" style="display:flex;flex-direction:column;gap:14px">
-          <div class="row" style="flex-wrap:wrap"><div style="flex:1"><div style="font-size:16px;font-weight:500">${esc(fanName(c))}</div><div class="sub" id="c-sub"></div></div>${seg('mode', [['curve', 'Curve'], ['fixed', 'Fixed'], ['bios', c.kind === 'hub' ? 'Hub 100%' : 'BIOS']], f.mode)}</div>
+          <div class="row" style="flex-wrap:wrap"><div style="flex:1"><div style="font-size:16px;font-weight:500">${esc(fanName(c))}</div><div class="sub" id="c-sub"></div></div>${seg('mode', [['smart', 'Smart'], ['curve', 'Curve'], ['fixed', 'Fixed'], ['bios', c.kind === 'hub' ? 'Hub 100%' : 'BIOS']], f.mode)}</div>
+          <div class="row" id="c-smart" style="flex-wrap:wrap;gap:14px" ${f.mode === 'smart' ? '' : 'hidden'}>${seg('role', [['cpu', 'CPU fan'], ['case', 'Case fan']], f.role || smartRole(c) || 'case')}<span class="sub" id="c-smart-s"></span></div>
           <svg class="curve" id="c-svg" viewBox="-36 -10 476 236" role="img" aria-label="Fan curve: temperature to fan speed"></svg>
-          <span class="lbl">drag points · double click to add · right click to remove</span>
+          <span class="lbl" id="c-hint">drag points · double click to add · right click to remove</span>
           <div id="c-fixed" ${f.mode === 'fixed' ? '' : 'hidden'}>${slider('c-fixed-r', 'fixed speed', FLOOR, 100, f.fixed ?? 50, `${f.fixed ?? 50}%`)}</div>
           <div class="row" style="flex-wrap:wrap;gap:14px">
-            <label class="row"><span class="lbl">follows</span><select class="btn" id="c-sensor">${temps.map((s) => `<option value="${esc(s.id)}" ${s.id === f.sensor ? 'selected' : ''}>${esc(s.hwName)} · ${esc(s.name)}</option>`).join('')}</select></label>
-            ${seg('shape', [['smooth', 'Smooth'], ['linear', 'Linear'], ['stepped', 'Steps']], f.shape)}
-            <label class="row"><span class="lbl">preset</span><select class="btn" id="c-preset"><option value="">Choose</option>${Object.keys(PRESETS).map((p) => `<option>${p}</option>`).join('')}</select></label>
+            <label class="row c-man"><span class="lbl">follows</span><select class="btn" id="c-sensor">${temps.map((s) => `<option value="${esc(s.id)}" ${s.id === f.sensor ? 'selected' : ''}>${esc(s.hwName)} · ${esc(s.name)}</option>`).join('')}</select></label>
+            <span class="c-man">${seg('shape', [['smooth', 'Smooth'], ['linear', 'Linear'], ['stepped', 'Steps']], f.shape)}</span>
+            <label class="row c-man"><span class="lbl">preset</span><select class="btn" id="c-preset"><option value="">Choose</option>${Object.keys(PRESETS).map((p) => `<option>${p}</option>`).join('')}</select></label>
             <span class="grow"></span><span class="lbl" id="c-dirty"></span><button class="btn" id="c-apply-all">Apply to all fans</button><button class="btn p" id="c-apply">Apply</button>
           </div>
         </div></div>` : `<div class="g"><p class="helptext">${esc(fanHelp())}</p></div>`}`;
@@ -839,23 +850,44 @@ const pages = {
         const b = e.target.closest('button'); if (!b) return;
         f[g.dataset.seg] = b.dataset.v;
         $$('button', g).forEach((x) => x.setAttribute('aria-pressed', x === b));
-        $('#c-fixed').hidden = f.mode !== 'fixed';
+        if (f.mode === 'smart' && !f.role) f.role = smartRole(c) || 'case';
+        this.modeVis();
         this.drawCurve(); this.dirty();
       }));
+      this.modeVis();
       $('#c-fixed-r').oninput = (e) => { f.fixed = +e.target.value; $('#c-fixed-r-v').textContent = `${f.fixed}%`; this.dirty(); };
       $('#c-sensor').onchange = (e) => { f.sensor = e.target.value; this.drawCurve(); this.dirty(); };
       $('#c-preset').onchange = (e) => { if (e.target.value) { f.points = structuredClone(PRESETS[e.target.value]); this.drawCurve(); this.dirty(); } };
       $('#c-apply').onclick = () => { const { id, ...cfg } = f; S.fans[id] = structuredClone(cfg); rgb.fan(id, cfg); this.dirty(); };
-      $('#c-apply-all').onclick = () => { const { id: _, ...cfg } = f; for (const x of ST.controls) { const keep = S.fans[x.id]?.label; S.fans[x.id] = { ...structuredClone(cfg), ...(keep ? { label: keep } : {}) }; rgb.fan(x.id, S.fans[x.id]); } this.dirty(); this.live(); };
+      $('#c-apply-all').onclick = () => {
+        const { id: _, ...cfg } = f;
+        for (const x of ST.controls) {
+          const keep = S.fans[x.id]?.label, role = cfg.mode === 'smart' && smartRole(x);
+          if (cfg.mode === 'smart' && !role) continue; // Smart leaves the chipset fan where it is
+          S.fans[x.id] = { ...structuredClone(cfg), ...(role ? { role } : {}), ...(keep ? { label: keep } : {}) };
+          rgb.fan(x.id, S.fans[x.id]);
+        }
+        this.dirty(); this.live();
+      };
       $('#c-list').onclick = (e) => { const b = e.target.closest('[data-id]'); if (b && b.dataset.id !== this.sel) { this.sel = b.dataset.id; this.edit = null; this.build(); this.live(); } };
       this.bindCurve(); this.drawCurve(); this.dirty();
+    },
+    modeVis() {
+      const f = this.edit, smart = f.mode === 'smart';
+      $('#c-fixed').hidden = f.mode !== 'fixed';
+      $('#c-smart').hidden = !smart;
+      $('#c-hint').hidden = smart || f.mode !== 'curve';
+      $$('.c-man').forEach((el) => (el.hidden = smart));
+      $('#c-smart-s').textContent = f.role === 'cpu' ? 'follows CPU temperature' : 'follows the hotter of CPU and GPU hotspot';
     },
     dirty() {
       const { id, ...cfg } = this.edit;
       $('#c-dirty').textContent = JSON.stringify(cfg) === JSON.stringify(S.fans[id] || null) ? 'applied' : 'not applied yet';
     },
     drawCurve() {
-      const f = this.edit;
+      const ed = this.edit, smart = ed.mode === 'smart' && SMART;
+      // Smart draws its fixed curve (case fans: the CPU half; the GPU hotspot half is in the sub line) and can't be dragged.
+      const f = smart ? { ...ed, shape: 'linear', points: SMART[ed.role === 'cpu' ? 'cpu' : 'caseCpu'], sensor: cpuTemp() && cpuTemp().id } : ed;
       const X = (t) => ((t - 20) / 80) * 400, Y = (d) => 200 - d * 2;
       const pts = [...f.points].sort((a, b) => a[0] - b[0]);
       const line = [];
@@ -884,7 +916,7 @@ const pages = {
         nowLabel = `<text x="${lx.toFixed(1)}" y="${(ly + 0.8 * th).toFixed(1)}" style="font-family:var(--mono)" font-size="${nf.toFixed(1)}" fill="#e6e7e8">${text}</text>`;
       }
       const grid = [0, 50, 100, 150, 200].map((y) => `<line x1="0" y1="${y}" x2="400" y2="${y}"/>`).join('') + [0, 100, 200, 300, 400].map((x) => `<line x1="${x}" y1="0" x2="${x}" y2="200"/>`).join('');
-      const live = f.mode === 'curve';
+      const live = f.mode === 'curve' || !!smart;
       $('#c-svg').innerHTML = `<g stroke="rgba(255,255,255,.06)">${grid}</g>
         <rect x="0" y="${Y(FLOOR)}" width="400" height="${FLOOR * 2}" fill="rgba(240,163,94,.08)"/>
         <text x="400" y="${(Y(FLOOR) + 4 + 0.8 * fs).toFixed(1)}" text-anchor="end" style="font-family:var(--mono)" font-size="${fs.toFixed(1)}" fill="#f0a35e">FLOOR ${FLOOR}%</text>
@@ -906,11 +938,11 @@ const pages = {
         return [Math.round(Math.min(100, Math.max(20, 20 + (q.x / 400) * 80))), Math.round(Math.min(100, Math.max(FLOOR, (200 - q.y) / 2)))];
       };
       let drag = null;
-      svg.onpointerdown = (e) => { if (e.target.classList.contains('pt') && e.button === 0) { drag = +e.target.dataset.i; svg.setPointerCapture(e.pointerId); } };
+      svg.onpointerdown = (e) => { if (f.mode === 'smart') return; if (e.target.classList.contains('pt') && e.button === 0) { drag = +e.target.dataset.i; svg.setPointerCapture(e.pointerId); } };
       svg.onpointermove = (e) => { if (drag == null) return; f.points[drag] = toData(e); this.drawCurve(); };
       svg.onpointerup = () => { if (drag != null) { drag = null; f.points.sort((a, b) => a[0] - b[0]); this.drawCurve(); this.dirty(); } };
-      svg.ondblclick = (e) => { if (f.points.length < 16) { f.points.push(toData(e)); f.points.sort((a, b) => a[0] - b[0]); this.drawCurve(); this.dirty(); } };
-      svg.oncontextmenu = (e) => { e.preventDefault(); if (e.target.classList.contains('pt') && f.points.length > 2) { f.points.splice(+e.target.dataset.i, 1); this.drawCurve(); this.dirty(); } };
+      svg.ondblclick = (e) => { if (f.mode !== 'smart' && f.points.length < 16) { f.points.push(toData(e)); f.points.sort((a, b) => a[0] - b[0]); this.drawCurve(); this.dirty(); } };
+      svg.oncontextmenu = (e) => { e.preventDefault(); if (f.mode !== 'smart' && e.target.classList.contains('pt') && f.points.length > 2) { f.points.splice(+e.target.dataset.i, 1); this.drawCurve(); this.dirty(); } };
     },
     live() {
       const box = $('#c-list'); if (!box) return;
@@ -1250,7 +1282,7 @@ function onState(s) {
 
 rgb.get().then((r) => {
   if (!r) return;
-  S = r.settings; FLOOR = r.floor;
+  S = r.settings; FLOOR = r.floor; SMART = r.smart;
   applyGlass();
   footer();
   go(page);
