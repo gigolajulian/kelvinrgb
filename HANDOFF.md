@@ -5,7 +5,7 @@ README.md has build, release and signing steps. BASELINE.md has the production c
 
 ## Threads
 - One home thread keeps the app's context. Each new request goes to its own sub session that reports back to it.
-- One writer per folder at a time. Work in a worktree from `origin/main`: the main checkout is about 185 commits behind.
+- One writer per folder at a time. Work in a worktree from `origin/main`; the main checkout was pulled to `main` on 2026-12-12.
 
 ## Release
 - Latest: **v1.2.20** (2026-12-12), installed on this PC. Every release since 1.2.x is signed (Windows Hello key, ed25519 recovery key); the app installs only signed updates (#28, #50, #59).
@@ -40,7 +40,7 @@ README.md has build, release and signing steps. BASELINE.md has the production c
 - Open PRs: #63 and #65, Dependabot bumps (cross-spawn, electron 45.6.2). GitHub reports 25 Dependabot alerts on `main`.
 - The CPU runs 74-77 °C at light load: cleaning the Wraith cooler and replacing the thermal paste would cut fan noise more than any curve.
 - Drift fix not seen on real hardware yet.
-- Main checkout is far behind `origin/main`; untracked there: `mock/deskbox/`, `scripts/rgb-off.py` (Julian decides). Worktree `.claude/worktrees/home` on `home/quick` is merged and 148 behind. Many merged local branches remain.
+- Main checkout untracked: `mock/deskbox/`, `scripts/rgb-off.py` (Julian decides). Worktree `.claude/worktrees/home` on `home/quick` is merged and 148 behind. Many merged local branches remain.
 - Unsigned code (no Authenticode certificate); releases are signed for the updater only.
 - BIOS Q-Fan curves (set by Julian, CPU-temp sourced) are the fallback whenever KelvinRGB lets go.
 
