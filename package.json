@@ -82,5 +82,9 @@
     "directories": {
       "output": "dist"
     }
+  },
+  "overrides": {
+    "tar": "^8.1.8",
+    "minimatch@>=7.0.0 <11.0.8": "^11.0.13"
   }
 }
