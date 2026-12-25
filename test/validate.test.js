@@ -16,6 +16,14 @@ test('fan rejects NaN points and clamps to the floor', () => {
   assert.strictEqual(V.fan({ mode: 'turbo' }, 25), null);
 });
 
+test('look: on, off or a saved theme by name, nothing else', () => {
+  const themes = [{ name: 'Warm white', lighting: {}, zones: {} }];
+  assert.deepStrictEqual(V.look('on\n', themes), { on: true });
+  assert.deepStrictEqual(V.look('off', themes), { on: false });
+  assert.deepStrictEqual(V.look('warm WHITE', themes), { on: true, theme: themes[0] });
+  for (const bad of ['', 'Gone', '..\\x', '{"on":true}']) assert.strictEqual(V.look(bad, themes), null);
+});
+
 test('device zones accept hex or null only', () => {
   assert.deepStrictEqual(V.device({ zones: { 0: '#FF0000', 1: null, x: '#000000', 2: 'red' }, gain: [2, 0.5, 1] }), { zones: { 0: '#ff0000', 1: null }, gain: [1, 0.5, 1] });
 });
