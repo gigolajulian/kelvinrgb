@@ -539,6 +539,14 @@ on('layout', (key, spot) => {
   save(); push();
 });
 on('leds', (v) => { ledsWanted = v === true; startRender(); });
+function applyTheme(t) {
+  Object.assign(settings.lighting, t.lighting);
+  for (const d of state.devices) { // zones: the theme's, or none, so an old override doesn't linger
+    const cur = settings.devices[d.key];
+    if (t.zones[d.key]) settings.devices[d.key] = { ...cur, zones: { ...t.zones[d.key] } };
+    else if (cur?.zones) { const { zones: _, ...rest } = cur; settings.devices[d.key] = rest; }
+  }
+}
 // Themes (#27): save the current look under a name, apply one, or delete one.
 on('theme', (op, arg) => {
   const list = settings.themes;
@@ -552,14 +560,7 @@ on('theme', (op, arg) => {
     const i = list.findIndex((x) => x.name.toLowerCase() === t.name.toLowerCase());
     if (i >= 0) list[i] = t; else if (list.length < 24) list.push(t); else return;
   } else if (op === 'apply') {
-    const t = list[arg];
-    Object.assign(settings.lighting, t.lighting);
-    for (const d of state.devices) { // zones: the theme's, or none, so an old override doesn't linger
-      const cur = settings.devices[d.key];
-      if (t.zones[d.key]) settings.devices[d.key] = { ...cur, zones: { ...t.zones[d.key] } };
-      else if (cur?.zones) { const { zones: _, ...rest } = cur; settings.devices[d.key] = rest; }
-    }
-    startRender(); updateTray();
+    applyTheme(list[arg]); startRender(); updateTray();
   } else if (op === 'delete') list.splice(arg, 1);
   else return;
   save(); win.webContents.send('settings', settings);
@@ -786,6 +787,21 @@ function temp(re, hwRe) {
 // Changes the app makes from the tray are sent to the window so its copy of settings stays in step.
 function trayChange(fn) { fn(); save(); if (win && !win.isDestroyed()) win.webContents.send('settings', settings); updateTray(true); }
 const lightsOn = (v) => { if (!state.guard) trayChange(() => { settings.lighting.on = v; startRender(); }); };
+// A middle click on the tray icon turns the lights on or off. It is also how JG Shell's card reaches this app, because a tray click
+// crosses from a normal program to this elevated one with no UAC prompt. The card first writes what it wants ("on", "off" or a
+// theme's name) to ~/.desk/kelvin-look; a note older than 3 s is ignored. Only read, and only matched against known names.
+const LOOK = path.join(app.getPath('home'), '.desk', 'kelvin-look');
+function middleClick() {
+  let want = null;
+  try { const s = fs.statSync(LOOK); if (s.isFile() && s.size < 200 && Math.abs(Date.now() - s.mtimeMs) < 3000) want = V.look(fs.readFileSync(LOOK, 'utf8'), settings.themes); } catch {} // no note: a plain click
+  if (!want) return lightsOn(!settings.lighting.on);
+  if (state.guard) return;
+  trayChange(() => {
+    const L = settings.lighting; L.on = want.on;
+    if (want.theme) applyTheme(want.theme); else if (want.on && L.effect === 'off') L.effect = 'static'; // "on" must light something
+    startRender();
+  });
+}
 function updateTray(force) {
   if (!tray) return;
   const L = settings.lighting, cpu = temp(/Tctl|Package|Tdie/, /^Cpu$/), gpu = temp(/GPU Core|Edge/, /^Gpu/);
@@ -918,8 +934,7 @@ app.whenReady().then(() => {
   firstCheck.then(() => stepSplash(1));
   tray = new Tray(ICO);
   tray.on('click', showWindow);
-  // Also how JG Shell's light switch reaches this app: a tray click crosses from a normal program to this elevated one with no UAC prompt.
-  tray.on('middle-click', () => lightsOn(!settings.lighting.on));
+  tray.on('middle-click', middleClick);
   readAutostart();
   updateTray(true);
   // A second launch shows the window; the installer's `KelvinRGB.exe --quit` closes this copy cleanly before an update.
