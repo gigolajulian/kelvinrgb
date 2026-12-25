@@ -785,6 +785,7 @@ function temp(re, hwRe) {
 }
 // Changes the app makes from the tray are sent to the window so its copy of settings stays in step.
 function trayChange(fn) { fn(); save(); if (win && !win.isDestroyed()) win.webContents.send('settings', settings); updateTray(true); }
+const lightsOn = (v) => { if (!state.guard) trayChange(() => { settings.lighting.on = v; startRender(); }); };
 function updateTray(force) {
   if (!tray) return;
   const L = settings.lighting, cpu = temp(/Tctl|Package|Tdie/, /^Cpu$/), gpu = temp(/GPU Core|Edge/, /^Gpu/);
@@ -802,7 +803,7 @@ function updateTray(force) {
     { type: 'separator' },
     { label: 'Open KelvinRGB', click: showWindow },
     { type: 'separator' },
-    { label: 'Lights on', type: 'checkbox', checked: L.on, enabled: !state.guard, click: (m) => trayChange(() => { L.on = m.checked; startRender(); }) },
+    { label: 'Lights on', type: 'checkbox', checked: L.on, enabled: !state.guard, click: (m) => lightsOn(m.checked) },
     { label: 'Effect', enabled: !state.guard, submenu: Object.entries(EFFECT_NAMES).map(([k, n]) => ({ label: n, type: 'radio', checked: L.effect === k, click: () => trayChange(() => { L.effect = k; startRender(); }) })) },
     { label: state.autostart?.supported ? 'Start with Windows' : 'Start with Windows (installed app only)', type: 'checkbox', checked: !!state.autostart?.on, enabled: !!state.autostart?.supported, click: (m) => setAutostart(m.checked) },
     { label: 'Glass background', type: 'checkbox', checked: settings.glass !== false, click: (m) => trayChange(() => { settings.glass = m.checked; applyGlass(); }) },
@@ -917,6 +918,8 @@ app.whenReady().then(() => {
   firstCheck.then(() => stepSplash(1));
   tray = new Tray(ICO);
   tray.on('click', showWindow);
+  // Also how JG Shell's light switch reaches this app: a tray click crosses from a normal program to this elevated one with no UAC prompt.
+  tray.on('middle-click', () => lightsOn(!settings.lighting.on));
   readAutostart();
   updateTray(true);
   // A second launch shows the window; the installer's `KelvinRGB.exe --quit` closes this copy cleanly before an update.
