@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert');
-const { step, pickTemps, roleOf } = require('../lib/smart');
+const { step, pickTemps, roleOf, ceiling, duty } = require('../lib/smart');
 const V = require('../lib/validate');
 
 const run = (role, temps, secs, st = {}) => { let d; for (let i = 0; i < secs; i++) d = step(st, role, temps, 1, 25); return d; };
@@ -80,4 +80,48 @@ test('smart: validate keeps role, defaults to case, needs no points', () => {
   assert.strictEqual(V.fan({ mode: 'smart', role: 'cpu' }, 25).role, 'cpu');
   assert.strictEqual(V.fan({ mode: 'smart', role: 'rm' }, 25).role, 'case');
   assert.strictEqual(V.fan({ mode: 'smart', role: 'chipset' }, 25).role, 'chipset');
+});
+
+test('smart: a CPU fan with the CPU sensor lost runs 100%, whatever the GPU reads', () => {
+  const st = {};
+  run('cpu', { cpu: 50, gpu: 45 }, 30, st);
+  assert.strictEqual(step(st, 'cpu', { cpu: null, gpu: 45 }, 1, 25), 100);
+});
+
+test('fans: null, NaN, 0 and out-of-range temperatures count as lost', () => {
+  for (const value of [null, NaN, 0, -5, 127, 255, undefined]) {
+    assert.strictEqual(pickTemps([{ type: 'Cpu', sensors: [{ type: 'Temperature', name: 'Core (Tctl/Tdie)', value }] }]).cpu, null, String(value));
+    assert.strictEqual(duty({ mode: 'curve', points: [[40, 25], [80, 60]], shape: 'linear' }, {}, { temps: { cpu: 60 }, temp: value, hot: false, dt: 1 }, 25), 100, String(value));
+  }
+});
+
+test('fans: curve and fixed keep their duty at normal heat, and run 100% when too hot or blind to the CPU', () => {
+  const curve = { mode: 'curve', points: [[40, 25], [80, 65]], shape: 'linear' }, fixed = { mode: 'fixed', fixed: 25 };
+  const at = (f, o) => duty(f, {}, { temps: { cpu: 60 }, temp: 60, hot: false, dt: 1, ...o }, 25);
+  assert.strictEqual(at(curve), 45);
+  assert.strictEqual(at(fixed), 25);
+  for (const f of [curve, fixed]) {
+    assert.strictEqual(at(f, { hot: true }), 100);
+    assert.strictEqual(at(f, { temps: { cpu: null } }), 100);
+  }
+});
+
+test('fans: the ceiling ignores a spike, trips on real heat, and lets go only once cool', () => {
+  const heat = {};
+  const go = (temps, secs) => { let h; for (let i = 0; i < secs; i++) h = ceiling(heat, { cpu: 70, gpu: 60, ...temps }, 1); return h; };
+  assert.strictEqual(go({ cpu: 92 }, 2), false);
+  assert.strictEqual(go({}, 1), false);
+  assert.strictEqual(go({ cpu: 90 }, 3), true);
+  assert.strictEqual(go({ cpu: 84 }, 60), true);  // between off and on
+  assert.strictEqual(go({ cpu: null }, 5), true); // a lost sensor does not mean cool
+  assert.strictEqual(go({ cpu: 82 }, 1), false);
+  assert.strictEqual(go({ gpu: 100 }, 3), true);
+  assert.strictEqual(go({ gpu: 89 }, 1), false);
+});
+
+test('fans: a hot PC puts smart fans at 100%, the chipset fan keeps to its own sensor', () => {
+  const o = { temps: { cpu: 91, gpu: 60, chipset: 60 }, hot: true, dt: 1 };
+  assert.strictEqual(duty({ mode: 'smart', role: 'cpu' }, {}, o, 25), 100);
+  assert.strictEqual(duty({ mode: 'smart', role: 'case' }, {}, o, 25), 100);
+  assert.strictEqual(duty({ mode: 'smart', role: 'chipset' }, {}, o, 25), 25);
 });

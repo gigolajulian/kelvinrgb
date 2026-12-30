@@ -8,6 +8,9 @@
 // Safety:
 //  - duty is clamped to [floor, 100]; floor comes from --floor (default 25).
 //  - no message from the app for 5 s, stdin closed, exception, or process exit -> every fan we touched goes back to BIOS.
+//  - a hardware read stuck for 10 s: nothing in this process can be trusted to write a fan any more, so it kills itself.
+//    The app starts "sidecar.exe --rescue" for any sidecar that died badly; with the app gone, the stuck sidecar starts it.
+//  - --rescue: a fresh process that only opens the motherboard and the NZXT hub, sets every fan in the marker to 100%, exits.
 //  - a marker file lists fans in software mode. If a previous sidecar was hard-killed (marker left behind,
 //    same boot), "back to BIOS" is not reliable, so those fans are held at 100% instead until reboot.
 using System;
@@ -33,6 +36,7 @@ static class Program
             string p = Path.Combine(libDir, new AssemblyName(e.Name).Name + ".dll");
             return File.Exists(p) ? Assembly.LoadFrom(p) : null;
         };
+        if (Array.IndexOf(args, "--rescue") >= 0) { Environment.ExitCode = Core.Rescue(); return; }
         int floor = 25;
         for (int i = 0; i < args.Length - 1; i++)
             if (args[i] == "--floor") floor = Math.Max(20, Math.Min(100, int.Parse(args[i + 1])));
@@ -51,34 +55,25 @@ static class Core
     static NzxtHub hub; // NZXT fan hub, when one is connected (case fans often sit on it, not on the board)
     static int floor = 25;
     static bool unclean;
-    static string markerPath;
+    static readonly string markerPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "KelvinRGB", "fans-in-software-mode.txt");
+    static Mutex bus; // LibreHardwareMonitor's own lock on the fan chip
 
     public static void Run(int floorArg)
     {
         floor = floorArg;
-        markerPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "KelvinRGB", "fans-in-software-mode.txt");
         Directory.CreateDirectory(Path.GetDirectoryName(markerPath));
 
         Pump.Guard(RestoreAll, Log);
 
-        computer = new Computer
-        {
-            IsCpuEnabled = true,
-            IsGpuEnabled = true,
-            IsMemoryEnabled = true,
-            IsMotherboardEnabled = true,
-            IsControllerEnabled = true,
-        };
-        computer.Open();
-        Update();
-
-        foreach (IHardware hw in AllHardware())
-            foreach (ISensor s in hw.Sensors)
-                if (s.SensorType == SensorType.Control && s.Control != null && IsBoardFan(hw))
-                    Controls[s.Identifier.ToString()] = s;
-
-        try { hub = NzxtHub.Open(Log); } catch (Exception ex) { Log("nzxt hub: " + ex.Message); }
+        // The fans first: a killed sidecar's fans must not wait for the ~10 s CPU and GPU scan, or for one that hangs.
+        OpenFans();
         CheckMarker();
+        computer.IsCpuEnabled = true;
+        computer.IsMemoryEnabled = true;
+        computer.IsGpuEnabled = true;
+        computer.IsControllerEnabled = true;
+        Update();
+        FindControls();
 
         Emit(new Dictionary<string, object> {
             { "type", "ready" }, { "floor", floor }, { "unclean", unclean },
@@ -86,7 +81,80 @@ static class Core
             { "controls", Controls.Count + (hub != null ? 3 : 0) }
         });
 
-        Pump.Run(Handle, RestoreAll, delegate { return Touched.Count; }, delegate { Update(); EmitTick(); }, Log, 5000);
+        Pump.Run(Handle, RestoreAll, delegate { return Touched.Count; }, delegate { Update(); EmitTick(); }, Log, 5000, Stuck, 10000);
+        if (Touched.Count > 0) Environment.ExitCode = 1; // a fan did not take its restore: the app starts a rescue
+    }
+
+    static void OpenFans()
+    {
+        computer = new Computer { IsMotherboardEnabled = true };
+        computer.Open();
+        try { bus = Mutex.OpenExisting("Global\\Access_ISABUS.HTP.Method"); } catch (Exception ex) { Log("hardware bus lock: " + ex.Message); }
+        Update();
+        FindControls();
+        try { hub = NzxtHub.Open(Log); } catch (Exception ex) { Log("nzxt hub: " + ex.Message); }
+    }
+
+    static void FindControls()
+    {
+        foreach (IHardware hw in AllHardware())
+            foreach (ISensor s in hw.Sensors)
+                if (s.SensorType == SensorType.Control && s.Control != null && IsBoardFan(hw))
+                    Controls[s.Identifier.ToString()] = s;
+    }
+
+    // LibreHardwareMonitor waits 10 ms for the fan chip and then skips a write without saying so. Take its lock first
+    // (a thread may take it twice) and fail loudly, so a fan is never counted as handed back when it was not.
+    static void WithBus(Action write)
+    {
+        if (bus == null) { write(); return; }
+        bool got;
+        try { got = bus.WaitOne(2000); } catch (AbandonedMutexException) { got = true; } // its holder was killed
+        if (!got) throw new TimeoutException("the hardware bus is busy");
+        try { write(); } finally { bus.ReleaseMutex(); }
+    }
+
+    // 99.5 first: asked for the 100 it already holds, the library would skip the write.
+    static void FullSpeed(ISensor s) { WithBus(delegate { s.Control.SetSoftware(99.5f); s.Control.SetSoftware(100); }); }
+
+    // Kill, not Exit: Exit would run the restore in here and take the fans off the marker the rescue works from.
+    static void Stuck(bool appAlive)
+    {
+        try { if (!appAlive) Process.Start(new ProcessStartInfo(Assembly.GetExecutingAssembly().Location, "--rescue") { UseShellExecute = false, CreateNoWindow = true }); }
+        finally { Process.GetCurrentProcess().Kill(); }
+    }
+
+    // Full speed for every fan a dead sidecar left in software mode. 0 = done, or nothing to do. The marker stays, so
+    // the next sidecar holds them too.
+    public static int Rescue()
+    {
+        string[] ids = MarkerIds();
+        if (ids == null || ids.Length == 0) return 0;
+        var limit = new Thread(delegate () { Thread.Sleep(30000); Process.GetCurrentProcess().Kill(); });
+        limit.IsBackground = true;
+        limit.Start();
+        OpenFans();
+        bool all = false;
+        for (int i = 0; i < 10 && !all; i++)
+        {
+            all = true;
+            foreach (string id in ids)
+            {
+                ISensor s;
+                try
+                {
+                    if (NzxtHub.Has(id)) { if (hub == null) all = false; else hub.Set(id, 100); continue; }
+                    if (!Controls.TryGetValue(id, out s)) { all = false; continue; }
+                    FullSpeed(s);
+                }
+                catch (Exception) { all = false; }
+            }
+            Thread.Sleep(500);
+            Update();
+            FindControls();
+            foreach (string id in ids) { ISensor s; if (Controls.TryGetValue(id, out s) && !(s.Value >= 95)) all = false; } // read it back
+        }
+        return all ? 0 : 1;
     }
 
     static void Handle(string line)
@@ -137,24 +205,26 @@ static class Core
     {
         ISensor s;
         float v = (float)Math.Max(floor, Math.Min(100, duty));
-        if (hub != null && hub.Has(id)) hub.Set(id, (int)Math.Round(v));
-        else if (id == null || !Controls.TryGetValue(id, out s)) { Log("unknown control " + id); return; }
+        bool onHub = hub != null && NzxtHub.Has(id);
+        if (!onHub && (id == null || !Controls.ContainsKey(id))) { Log("unknown control " + id); return; }
+        if (Touched.Add(id)) WriteMarker(); // before the write: a kill in between must leave a trace
+        if (onHub) hub.Set(id, (int)Math.Round(v));
         else
         {
+            s = Controls[id];
             // Nudge by a hundredth so the library writes again; the register gets the same byte.
             if (Pump.Drifted(s.Control.ControlMode == ControlMode.Software, s.Control.SoftwareValue, v, s.Value)) { Log("reasserting " + s.Name + ": read " + s.Value + "%, want " + v + "%"); v += 0.01f; }
-            s.Control.SetSoftware(v);
+            WithBus(delegate { s.Control.SetSoftware(v); });
         }
-        if (Touched.Add(id)) WriteMarker();
     }
 
     static void Restore(string id)
     {
         ISensor s;
-        if (hub != null && hub.Has(id)) { hub.Set(id, 100); Touched.Remove(id); WriteMarker(); return; } // the hub has no BIOS: its own default is 100%
+        if (hub != null && NzxtHub.Has(id)) { hub.Set(id, 100); Touched.Remove(id); WriteMarker(); return; } // the hub has no BIOS: its own default is 100%
         if (id == null || !Controls.TryGetValue(id, out s)) return;
-        if (unclean) s.Control.SetSoftware(100); // BIOS state was lost with the killed sidecar: hold full speed
-        else s.Control.SetDefault();
+        if (unclean) FullSpeed(s); // BIOS state was lost with the killed sidecar: hold full speed
+        else WithBus(s.Control.SetDefault);
         Touched.Remove(id);
         WriteMarker();
     }
@@ -180,19 +250,29 @@ static class Core
         File.WriteAllLines(markerPath, lines);
     }
 
-    static void CheckMarker()
+    // The fans the last sidecar left in software mode, null when there is no marker from this boot. Sets unclean.
+    static string[] MarkerIds()
     {
-        if (!File.Exists(markerPath)) return;
+        if (!File.Exists(markerPath)) return null;
         string[] lines = File.ReadAllLines(markerPath);
         long ticks;
         bool sameBoot = lines.Length > 0 && long.TryParse(lines[0], out ticks) && Math.Abs(ticks - BootTime().Ticks) < TimeSpan.FromMinutes(1).Ticks;
-        if (!sameBoot) { File.Delete(markerPath); return; } // a reboot gave the BIOS its fans back
+        if (!sameBoot) { File.Delete(markerPath); return null; } // a reboot gave the BIOS its fans back
         unclean = lines.Length > 2 || (lines.Length > 1 && lines[1] == "unclean");
-        foreach (string id in lines.Skip(2))
+        return lines.Skip(2).ToArray();
+    }
+
+    static void CheckMarker()
+    {
+        string[] ids = MarkerIds();
+        if (ids == null) return;
+        foreach (string id in ids)
         {
-            ISensor s;
-            if (hub != null && hub.Has(id)) { hub.Set(id, 100); Touched.Add(id); }
-            else if (Controls.TryGetValue(id, out s)) { s.Control.SetSoftware(100); Touched.Add(id); }
+            ISensor s = null;
+            bool onHub = hub != null && NzxtHub.Has(id);
+            if (!onHub && !Controls.TryGetValue(id, out s)) { Log("fan left behind is gone: " + id); continue; }
+            Touched.Add(id);
+            try { if (onHub) hub.Set(id, 100); else FullSpeed(s); } catch (Exception ex) { Log("full speed failed " + id + ": " + ex.Message); }
         }
         WriteMarker();
         if (unclean) Log("previous sidecar exited without restoring fans; holding them at 100% until reboot or until the app sets a curve");
@@ -211,7 +291,7 @@ static class Core
                 if (!s.Value.HasValue) continue;
                 sensors.Add(new Dictionary<string, object> {
                     { "id", s.Identifier.ToString() }, { "name", s.Name }, { "type", s.SensorType.ToString() },
-                    { "index", s.Index }, { "value", Math.Round(s.Value.Value, 2) }
+                    { "index", s.Index }, { "value", Pump.Num(s.Value.Value, 2) }
                 });
             }
             hws.Add(new Dictionary<string, object> {
@@ -224,7 +304,7 @@ static class Core
             ISensor s = kv.Value;
             controls.Add(new Dictionary<string, object> {
                 { "id", kv.Key }, { "name", s.Name }, { "hw", s.Hardware.Name }, { "index", s.Index },
-                { "value", s.Value.HasValue ? Math.Round(s.Value.Value, 1) : -1 },
+                { "value", (s.Value.HasValue ? Pump.Num(s.Value.Value, 1) : null) ?? -1 },
                 { "mode", s.Control.ControlMode.ToString() }, { "ours", Touched.Contains(kv.Key) }
             });
         }
@@ -255,7 +335,7 @@ static class Core
     {
         lock (OutLock)
         {
-            try { Console.Out.WriteLine(Json.Serialize(o)); Console.Out.Flush(); } catch { }
+            try { Pump.Out(Json.Serialize(o)); } catch { }
         }
     }
 }
@@ -278,41 +358,65 @@ class NzxtHub
     public readonly int[] RgbLeds = new int[3]; // LEDs per lighting channel, from the accessory list
     public string Name;
     HidStream stream;
-    int outLen;
+    int outLen, inLen;
+    volatile bool down; // unplugged or reset, waiting to be opened again
 
     public static NzxtHub Open(Action<string> log)
+    {
+        var h = new NzxtHub();
+        if (!h.Connect(log)) return null;
+        var t = new Thread(delegate () { h.ReadLoop(log); });
+        t.IsBackground = true;
+        t.Start();
+        return h;
+    }
+
+    bool Connect(Action<string> log)
     {
         foreach (HidDevice d in DeviceList.Local.GetHidDevices(0x1e71))
         {
             if (Array.IndexOf(Pids, d.ProductID) < 0) continue;
             HidStream s;
             if (!d.TryOpen(out s)) { log("nzxt hub: could not open " + d.ProductID.ToString("x4")); continue; }
-            var h = new NzxtHub { stream = s, outLen = d.GetMaxOutputReportLength() };
-            try { h.Name = d.GetProductName().Trim(); } catch { h.Name = "NZXT fan hub"; }
-            if (string.IsNullOrEmpty(h.Name)) h.Name = "NZXT fan hub";
-            int inLen = d.GetMaxInputReportLength();
             s.ReadTimeout = 2000;
-            h.Write(new byte[] { 0x60, 0x02, 0x01, 0xe8, 0x01, 0x01, 0xe8, 0x01 });
-            h.Write(new byte[] { 0x60, 0x03 });
-            h.Write(new byte[] { 0x20, 0x03 });
-            var t = new Thread(delegate () { h.ReadLoop(inLen, log); });
-            t.IsBackground = true;
-            t.Start();
-            log("nzxt hub: " + h.Name + " (" + d.ProductID.ToString("x4") + ")");
-            return h;
+            lock (this)
+            {
+                if (stream != null) stream.Dispose();
+                stream = s; outLen = d.GetMaxOutputReportLength(); inLen = d.GetMaxInputReportLength();
+            }
+            try { Name = d.GetProductName().Trim(); } catch { }
+            if (string.IsNullOrEmpty(Name)) Name = "NZXT fan hub";
+            Write(new byte[] { 0x60, 0x02, 0x01, 0xe8, 0x01, 0x01, 0xe8, 0x01 });
+            Write(new byte[] { 0x60, 0x03 });
+            Write(new byte[] { 0x20, 0x03 });
+            down = false;
+            log("nzxt hub: " + Name + " (" + d.ProductID.ToString("x4") + ")");
+            return true;
         }
-        return null;
+        return false;
     }
 
-    void ReadLoop(int len, Action<string> log)
+    void ReadLoop(Action<string> log)
     {
-        var buf = new byte[len];
+        var buf = new byte[inLen];
         while (true)
         {
             int n;
             try { n = stream.Read(buf, 0, buf.Length); }
             catch (TimeoutException) { continue; }
-            catch (Exception ex) { log("nzxt hub: stopped reading: " + ex.Message); return; }
+            catch (Exception ex)
+            {
+                log("nzxt hub: stopped reading: " + ex.Message + "; trying to open it again every 5 s");
+                down = true;
+                Array.Clear(Mode, 0, 3); // its fans leave the list until it reports again
+                while (down)
+                {
+                    Thread.Sleep(5000);
+                    try { Connect(delegate (string m) { if (!down) log(m); }); } catch (Exception) { }
+                }
+                buf = new byte[inLen];
+                continue;
+            }
             if (n >= 0x21 && buf[0] == 0x21 && buf[1] == 0x03) { ReadAccessories(buf, log); continue; }
             if (n < 57 || buf[0] != 0x67 || buf[1] != 0x02) continue;
             for (int i = 0; i < 3; i++)
@@ -362,7 +466,7 @@ class NzxtHub
     // rgb: flat r,g,b list for every LED on the channel, sent as GRB in 20-LED groups, then applied
     public void Paint(int ch, System.Collections.IEnumerable rgb)
     {
-        if (ch < 0 || ch > 2) return;
+        if (ch < 0 || ch > 2 || down) return;
         var v = new List<byte>();
         foreach (var o in rgb) v.Add((byte)Math.Max(0, Math.Min(255, Convert.ToInt32(o))));
         int count = Math.Min(40, v.Count / 3);
@@ -378,7 +482,7 @@ class NzxtHub
         Write(new byte[] { 0x22, 0xA0, (byte)(1 << ch), 0x00, 0x01, 0x00, 0x00, 0x28, 0x00, 0x00, 0x80, 0x00, 0x32, 0x00, 0x00, 0x01 });
     }
 
-    public bool Has(string id)
+    public static bool Has(string id)
     {
         int ch;
         return id != null && id.StartsWith(Prefix) && int.TryParse(id.Substring(Prefix.Length), out ch) && ch >= 1 && ch <= 3;

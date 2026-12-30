@@ -18,13 +18,15 @@ README.md has build, release and signing steps. BASELINE.md has the production c
   - CPU fans: CPU Tctl, [[60,25],[70,40],[80,60],[88,85],[92,100]]. This CPU idles at 74-77 °C on the Wraith, so the curve starts late.
   - Case fans: the higher of a CPU curve and a GPU hotspot curve.
   - Chipset fan: the board's SuperIO "Chipset" sensor, [[72,25],[78,40],[84,60],[90,100]]. Measured under load: 100% (4,600 rpm) 70 °C, BIOS 61% 72.5 °C, 40% 73.5 °C, 25% (1,760 rpm) 77 °C and flat, no stall. Boards without the sensor leave it on the BIOS.
-  - Sensor lost: CPU and case fans go to 100%, the chipset fan goes back to the BIOS.
+  - CPU sensor lost: CPU fans go to 100%. Case fans follow the GPU, and go to 100% when both are lost. The chipset fan goes back to the BIOS.
+- **Fan safety** (2026-12-30, branch `fix/fan-safety`, README "Fan safety"): overheat ceiling (`HOT` in `lib/smart.js`), stuck-read check in `sidecar/pump.cs`, `sidecar.exe --rescue`, detached sidecar. Tested with fakes only, not yet on real fans.
 - **Drift fix** (#70): LibreHardwareMonitor skips a write when the duty is unchanged, so a fan the BIOS or another tool changed stayed wrong. The sidecar now rewrites when the header reads more than 3 points off and logs `reasserting`. Unit-tested only.
 - This PC: all 10 controls on Smart. Case fans are on the NZXT hub (`/nzxt/fan/1-3`); board Chassis 1-3, CPU Optional and AIO Pump headers are empty. Last read: CPU fan 59%, chipset fan 31% (2,133 rpm).
 - Control ids: NCT6798D `/lpc/nct6798d/0/control/N`: 0-3 Chassis #1-3 (2 and 3 empty), 1 CPU Fan, 4 Chipset Fan, 5 AIO Pump, 6 CPU Optional Fan.
 - Another fan app (Armoury Crate, Fan Control...) running: KelvinRGB lets go of those headers (#32). Apex guard: fans go back to the BIOS while the game runs.
 
 ## Testing gotchas
+- `sidecar.exe --rescue` writes to real fans too: with the app running it sets every fan it drives to 100%.
 - **Never run a second `sidecar.exe` while the app runs.** It reads the app's marker (`%LOCALAPPDATA%\KelvinRGB\fans-in-software-mode.txt`) as unclean and sets every listed fan to 100%. For reads, load `sidecar\lib\LibreHardwareMonitorLib.dll` in elevated PowerShell with no set calls.
 - From a Claude session, even an elevated `Start-Process -Verb RunAs` sees the Claude app's private copy of `%APPDATA%`. Edit the real settings through a WMI-started process (`Invoke-CimMethod Win32_Process Create`), with the app quit or restarted after.
 - Until the next reboot, the chipset fan's BIOS fallback is a fixed 60%. A killed test sidecar left that header in manual mode.

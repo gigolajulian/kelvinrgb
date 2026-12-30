@@ -114,3 +114,56 @@ test('sidecar: a header another tool overwrote gets rewritten, a fresh or matchi
   assert.strictEqual(drift(0, 31, 31, 60), 'False');  // BIOS has the header
   assert.strictEqual(drift(1, 31, 31, '-'), 'False');
 });
+
+// "file" mode: the harness also writes what happened to a file, for the cases where nobody can read its stdout.
+let logs = 0;
+const newLog = () => { const f = path.join(dir, `log-${++logs}.txt`); fs.writeFileSync(f, ''); return { f, get: () => fs.readFileSync(f, 'utf8') }; };
+
+test('sidecar: a hardware read that never returns ends in a hand-over, never in a restore from the stuck process', async () => {
+  for (const app of ['alive', 'gone']) {
+    const l = newLog();
+    let pings;
+    const { out, code } = await run(['pump', '60000', '1000', l.f], async (p, get) => {
+      await until(get, /ready/);
+      p.stdin.on('error', () => {});
+      p.stdin.write('set\nhang\n');
+      if (app === 'alive') pings = setInterval(() => p.stdin.write('ping\n'), 100);
+      else setTimeout(() => p.stdin.end(), 1300); // after the tick that hangs
+    }).finally(() => clearInterval(pings));
+    assert.match(out, /hardware read stuck/);
+    assert.match(out, new RegExp(`stuck, app ${app}`));
+    assert.doesNotMatch(out, /restored/);
+    assert.notStrictEqual(code, 0); // what makes the app start the rescue
+  }
+});
+
+test('sidecar: an app that stops reading cannot block the watchdog or the exit', async () => {
+  const l = newLog();
+  const p = spawn(exe, ['pump', '1500', '60000', l.f], { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] }); // stdout is never read
+  const gone = new Promise((r) => p.once('exit', r));
+  try {
+    await until(l.get, /ready/);
+    p.stdin.write('set\nflood\n'); // 400 KB a tick into a pipe that holds 64
+    await until(l.get, /restored 1/, 6000);
+    p.stdin.end();
+    assert.strictEqual(await Promise.race([gone, new Promise((r) => setTimeout(() => r('still running'), 4000))]), 0);
+  } finally { p.kill(); }
+});
+
+test('sidecar: it outlives a killed app long enough to hand the fans back', async () => {
+  assert.match(fs.readFileSync(path.join(root, '..', 'main.js'), 'utf8'), /spawn\(SIDECAR, \['--floor'.*detached: true/);
+  const l = newLog();
+  const app = `const p = require('node:child_process').spawn(${JSON.stringify(exe)}, ['pump', '60000', '60000', ${JSON.stringify(l.f)}], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, detached: true }); p.stdin.write('set\\n'); setInterval(() => {}, 1000);`;
+  const p = spawn(process.execPath, ['-e', app], { windowsHide: true, stdio: 'ignore' });
+  await until(l.get, /ready/);
+  await new Promise((r) => setTimeout(r, 300));
+  p.kill();
+  await until(l.get, /restored 1\nexit/);
+});
+
+test('sidecar: a NaN or infinite reading goes out as null, so the tick still parses', () => {
+  const num = (v) => JSON.parse(execFileSync(exe, ['num', v]).toString()).value;
+  assert.strictEqual(num('NaN'), null);
+  assert.strictEqual(num('Infinity'), null);
+  assert.strictEqual(num('71.256'), 71.26);
+});

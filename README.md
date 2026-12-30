@@ -88,9 +88,13 @@ To run OpenRGB yourself instead: open it, go to the **SDK Server** tab and click
 
 - Every fan starts on **BIOS** (motherboard control). Nothing changes until you pick Curve or Fixed and click Apply.
 - Duty never goes below **25%**. The sidecar clamps it too, so a bug in the app cannot stop a fan.
-- The app sends a heartbeat every second. If the app closes, crashes or hangs for 5 s, the sidecar hands every fan back to the BIOS.
+- The app sends a heartbeat every second. If the app closes, crashes or hangs for 5 s, the sidecar hands every fan back to the BIOS. It runs detached, because Windows would otherwise kill it together with a crashed app.
+- **Too hot:** CPU at 90 °C or GPU hotspot at 100 °C for 3 s puts every fan on Smart, Curve or Fixed at 100%, until they fall under 83 °C and 90 °C. A smart chipset fan keeps to its own sensor.
+- **Lost sensor:** a reading of 0, 120 °C or more, or none counts as lost. Without a CPU temperature, CPU fans on Smart and all fans on Curve or Fixed run at 100%. A smart case fan follows whichever of CPU and GPU still reads.
+- **Stuck hardware read:** after 10 s the sidecar kills itself (the app does it after 15 s without readings) and a fresh one, `sidecar.exe --rescue`, puts the fans it held at 100%.
+- **Sleep:** the fans go to the BIOS before the PC sleeps, and the sidecar starts again when it wakes.
 - If the sidecar itself crashes, it restores the BIOS on the way out. The app restarts it.
-- If the sidecar is **force-killed** (Task Manager, `taskkill /F`), nothing can run in it. The app restarts it within 2 s. The new sidecar finds the leftover marker (`%LOCALAPPDATA%\KelvinRGB\fans-in-software-mode.txt`) and holds those fans at **100%** until reboot. The BIOS's own settings went with the killed process, so full speed is the only safe value. A reboot clears it.
+- If the sidecar is **force-killed** (Task Manager, `taskkill /F`), nothing can run in it. The app starts the rescue, then a new sidecar. Both find the leftover marker (`%LOCALAPPDATA%\KelvinRGB\fans-in-software-mode.txt`) and hold those fans at **100%** until reboot. The BIOS's own settings went with the killed process, so full speed is the only safe value. A reboot clears it.
 - GPU fans stay with the AMD driver. They are read-only here.
 
 ## Apex Legends / Easy Anti-Cheat
