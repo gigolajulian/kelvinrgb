@@ -81,7 +81,7 @@ static class Core
             { "controls", Controls.Count + (hub != null ? 3 : 0) }
         });
 
-        Pump.Run(Handle, RestoreAll, delegate { return Touched.Count; }, delegate { Update(); EmitTick(); }, Log, 5000, Stuck, 10000);
+        Pump.Run(Handle, RestoreAll, delegate { return Touched.Count; }, delegate { FindHub(); Update(); EmitTick(); }, Log, 5000, Stuck, 10000);
         if (Touched.Count > 0) Environment.ExitCode = 1; // a fan did not take its restore: the app starts a rescue
     }
 
@@ -93,6 +93,15 @@ static class Core
         Update();
         FindControls();
         try { hub = NzxtHub.Open(Log); } catch (Exception ex) { Log("nzxt hub: " + ex.Message); }
+    }
+
+    // Right after the PC wakes, the hub may not be back on USB yet: look again every 5 s for the first minute.
+    static int hubLooks;
+    static void FindHub()
+    {
+        if (hub != null || ++hubLooks > 60 || hubLooks % 5 != 0) return;
+        try { hub = NzxtHub.Open(delegate { }); } catch (Exception) { }
+        if (hub != null) Log("nzxt hub: found " + hub.Name);
     }
 
     static void FindControls()
@@ -270,8 +279,8 @@ static class Core
         {
             ISensor s = null;
             bool onHub = hub != null && NzxtHub.Has(id);
-            if (!onHub && !Controls.TryGetValue(id, out s)) { Log("fan left behind is gone: " + id); continue; }
-            Touched.Add(id);
+            Touched.Add(id); // one that can't be reached yet stays on the marker
+            if (!onHub && !Controls.TryGetValue(id, out s)) { Log("fan left behind can't be reached: " + id); continue; }
             try { if (onHub) hub.Set(id, 100); else FullSpeed(s); } catch (Exception ex) { Log("full speed failed " + id + ": " + ex.Message); }
         }
         WriteMarker();

@@ -1009,7 +1009,7 @@ app.on('before-quit', async (e) => {
   if (quitting) return;
   e.preventDefault();
   quitting = true;
-  setTimeout(() => app.exit(0), 8000); // a stuck step must never leave a windowless copy running (#23)
+  setTimeout(() => app.exit(0), 16000); // a stuck step must never leave a windowless copy running (#23); a hung sidecar takes 4 s plus up to 10 s of rescue
   await G.quit({
     flush: saver.flush,
     restLights, stopSidecar, log,
