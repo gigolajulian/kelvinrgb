@@ -38,8 +38,9 @@ test('smart: case fans follow the hotter of CPU and GPU', () => {
   assert.strictEqual(run('case', { cpu: 80, gpu: 50 }, 120), 55);
 });
 
-test('smart: lost one sensor uses the other, lost both runs 100%', () => {
-  assert.strictEqual(run('case', { cpu: null, gpu: 90 }, 120), 65);
+test('smart: a case fan with the CPU sensor lost runs 100%, with only the GPU lost it follows the CPU', () => {
+  assert.strictEqual(run('case', { cpu: null, gpu: 90 }, 1), 100);
+  assert.strictEqual(run('case', { cpu: 80, gpu: null }, 120), 55);
   assert.strictEqual(run('case', { cpu: null, gpu: null }, 1), 100);
   assert.strictEqual(run('cpu', { cpu: null, gpu: null }, 1), 100);
 });

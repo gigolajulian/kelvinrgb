@@ -18,7 +18,7 @@ README.md has build, release and signing steps. BASELINE.md has the production c
   - CPU fans: CPU Tctl, [[60,25],[70,40],[80,60],[88,85],[92,100]]. This CPU idles at 74-77 °C on the Wraith, so the curve starts late.
   - Case fans: the higher of a CPU curve and a GPU hotspot curve.
   - Chipset fan: the board's SuperIO "Chipset" sensor, [[72,25],[78,40],[84,60],[90,100]]. Measured under load: 100% (4,600 rpm) 70 °C, BIOS 61% 72.5 °C, 40% 73.5 °C, 25% (1,760 rpm) 77 °C and flat, no stall. Boards without the sensor leave it on the BIOS.
-  - CPU sensor lost: CPU fans go to 100%. Case fans follow the GPU, and go to 100% when both are lost. The chipset fan goes back to the BIOS.
+  - Sensor lost: CPU and case fans go to 100%, the chipset fan goes back to the BIOS.
 - **Fan safety** (2026-12-30, branch `fix/fan-safety`, README "Fan safety"): overheat ceiling (`HOT` in `lib/smart.js`), stuck-read check in `sidecar/pump.cs`, `sidecar.exe --rescue`, detached sidecar. Tested with fakes only, not yet on real fans.
 - **Drift fix** (#70): LibreHardwareMonitor skips a write when the duty is unchanged, so a fan the BIOS or another tool changed stayed wrong. The sidecar now rewrites when the header reads more than 3 points off and logs `reasserting`. Unit-tested only.
 - This PC: all 10 controls on Smart. Case fans are on the NZXT hub (`/nzxt/fan/1-3`); board Chassis 1-3, CPU Optional and AIO Pump headers are empty. Last read: CPU fan 59%, chipset fan 31% (2,133 rpm).
