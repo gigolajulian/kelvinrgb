@@ -49,3 +49,17 @@ test('a failed quit step still hands the fans back and stops our server', async 
   await G.quit(d);
   assert.deepStrictEqual(calls, ['flush', 'restLights', 'stopSidecar', 'killOpenRgb 7']);
 });
+
+test('a sidecar that goes silent is reported once, and only after it has sent readings', () => {
+  let silent = 0;
+  const b = G.heartbeat(3, () => { silent++; });
+  const checks = (n) => { for (let i = 0; i < n; i++) b.check(); };
+  checks(10);
+  assert.strictEqual(silent, 0, 'the start-up scan is not a hang');
+  b.feed(); checks(2); b.feed(); checks(2);
+  assert.strictEqual(silent, 0);
+  checks(10);
+  assert.strictEqual(silent, 1);
+  b.feed(); b.off(); checks(10);
+  assert.strictEqual(silent, 1, 'a planned stop is not a hang');
+});

@@ -1,5 +1,5 @@
 // KelvinRGB: one window for lighting (OpenRGB SDK), sensors and fans (LibreHardwareMonitor sidecar).
-const { app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, Notification, session, shell, Tray, Menu, nativeImage } = require('electron');
+const { app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, Notification, session, shell, Tray, Menu, nativeImage, powerMonitor } = require('electron');
 const { spawn, execFile, execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -260,33 +260,65 @@ let sidecarStopping = false;
 const SIDECAR = path.join(app.isPackaged ? process.resourcesPath : __dirname, 'sidecar', 'sidecar.exe');
 
 function startSidecar() {
+  if (sidecar && sidecarStopping) { sidecar.once('exit', () => setImmediate(startSidecar)); return; } // still on its way out
   if (sidecar || state.guard || !started) return;
   if (!fs.existsSync(SIDECAR)) { state.sensors = { ...state.sensors, ok: false, msg: 'run npm run build:sidecar' }; push(); return; }
   if (!fs.existsSync(path.join(path.dirname(SIDECAR), 'lib', 'LibreHardwareMonitorLib.dll'))) { state.sensors = { ...state.sensors, ok: false, msg: 'sensor files missing, reinstall KelvinRGB' }; push(); return; }
   sidecarStopping = false;
-  const p = spawn(SIDECAR, ['--floor', String(FLOOR)], { cwd: path.dirname(SIDECAR), stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+  const p = spawn(SIDECAR, ['--floor', String(FLOOR)], { cwd: path.dirname(SIDECAR), stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, detached: true }); // detached: Windows kills any other child together with a crashed app, before it can hand the fans back
   sidecar = p;
+  sidecarBeat.off(); // a last line from the old one must not start the clock on this one's scan
   state.sensors = { ...state.sensors, ok: false, msg: 'reading sensors' }; push(); // the window is up by now (PERF-2), so say what it waits for
   readline.createInterface({ input: p.stdout }).on('line', onSidecarLine);
   p.stderr.on('data', (b) => log(`sidecar: ${b}`));
   p.stdin.on('error', () => {});
   p.on('exit', (code) => {
+    if (sidecar !== p) return; // killed for hanging, dropSidecar took over
     sidecar = null;
+    sidecarBeat.off();
+    const back = code === 0 ? null : rescueFans();
     state.sensors = { ...state.sensors, ok: false, msg: sidecarStopping ? 'stopped' : `exited (${code}), restarting` };
     push();
-    if (!sidecarStopping) { log(`sidecar exited unexpectedly (${code}), restarting`); setTimeout(startSidecar, 1500); }
+    if (!sidecarStopping) { log(`sidecar exited unexpectedly (${code}), restarting`); Promise.resolve(back).then(() => setTimeout(startSidecar, 1500)); }
   });
 }
+
+// For a sidecar that died without handing the fans back: a fresh process puts each fan it held at full speed, then exits.
+// It exits at once when none was left behind. Detached, so it finishes even when KelvinRGB quits.
+let rescuing = Promise.resolve();
+function rescueFans() {
+  return (rescuing = new Promise((resolve) => {
+    const p = spawn(SIDECAR, ['--rescue'], { cwd: path.dirname(SIDECAR), stdio: 'ignore', windowsHide: true, detached: true });
+    setTimeout(resolve, 10000);
+    p.on('error', (e) => { log(`fans: rescue did not start: ${e.message}`); resolve(); });
+    p.on('exit', (code) => { if (code !== 0) log(`fans: rescue could not confirm full speed (${code})`); resolve(); });
+  }));
+}
+// A hung sidecar can only be killed, and then its fans stay at their last speed until rescueFans.
+function dropSidecar(p) {
+  p.kill();
+  if (sidecar === p) sidecar = null;
+  sidecarBeat.off();
+  return rescueFans();
+}
+// Its own check stops it after 10 s on a stuck read; this one is for when that fails, or its readings stop getting through.
+const sidecarBeat = G.heartbeat(15, () => {
+  if (!sidecar || sidecarStopping) return;
+  log('sidecar: no readings for 15 s, killing it and starting another');
+  state.sensors = { ...state.sensors, ok: false, msg: 'no readings, restarting' }; push();
+  dropSidecar(sidecar).then(() => setTimeout(startSidecar, 1500));
+});
 
 function send(msg) { if (sidecar) sidecar.stdin.write(JSON.stringify(msg) + '\n'); }
 
 function stopSidecar() {
   return new Promise((resolve) => {
-    if (!sidecar) return resolve();
+    if (!sidecar) return resolve(rescuing);
     sidecarStopping = true;
     const p = sidecar;
-    const t = setTimeout(() => { p.kill(); resolve(); }, 4000);
-    p.once('exit', () => { clearTimeout(t); resolve(); });
+    const exited = () => { clearTimeout(t); resolve(rescuing); };
+    const t = setTimeout(() => { p.off('exit', exited); log('sidecar: did not stop in 4 s, killing it'); resolve(dropSidecar(p)); }, 4000);
+    p.once('exit', exited);
     send({ cmd: 'openrgb', pid: 0 }); // a planned stop: quit and the Apex guard stop OpenRGB in their own order
     p.stdin.end(); // sidecar hands every fan back to BIOS on EOF
   });
@@ -304,10 +336,12 @@ function onSidecarLine(line) {
   if (m.type === 'tick') {
     const rgb = m.hw.find((h) => h.id === '/nzxt')?.rgb;
     if (rgb && String(rgb) !== String(hueLeds)) { hueLeds = rgb; applyHue(); }
+    for (const h of m.hw) h.sensors = h.sensors.filter((s) => s.value != null); // null = the sensor gave no usable reading: lost
     state.hw = m.hw;
     state.controls = m.controls;
     state.sensors.unclean = m.unclean;
     driveFans();
+    sidecarBeat.feed();
   }
   push();
 }
@@ -330,31 +364,28 @@ function sensorValue(id) {
 }
 
 const smartState = new Map(); // control id -> smoothing state (lib/smart.js)
+const heat = {}; // the overheat ceiling's state (lib/smart.js)
 let smartAt = 0;
+let asleep = false; // the PC is going to sleep: the fans are back with the BIOS until it wakes
 function driveFans() {
+  if (asleep) return;
   const now = Date.now(), dt = Math.min(5, smartAt ? (now - smartAt) / 1000 : 1), temps = Smart.pickTemps(state.hw);
   smartAt = now;
+  const was = heat.hot, hot = Smart.ceiling(heat, temps, dt);
+  if (hot !== was && (hot || was)) log(hot ? `fans: too hot (CPU ${temps.cpu} °C, GPU ${temps.gpu} °C), full speed` : 'fans: cooled down, back to their settings');
   for (const c of state.controls) {
     const f = settings.fans[c.id];
     if (!f || f.mode !== 'smart') smartState.delete(c.id);
     // Another fan app drives this header: two writers make the fan hunt, so KelvinRGB lets go until it closes (#26).
     const other = C.fanAppFor(state.fanApps, c.kind);
     if (!f || f.mode === 'bios' || other) { if (c.ours) send({ cmd: 'auto', id: c.id }); continue; }
-    if (f.mode === 'fixed') { send({ cmd: 'set', id: c.id, duty: f.fixed ?? 50 }); continue; }
-    if (f.mode === 'smart') {
-      const st = smartState.get(c.id) || {};
-      smartState.set(c.id, st);
-      const duty = Smart.step(st, f.role, temps, dt, FLOOR);
-      send(duty == null ? { cmd: 'auto', id: c.id } : { cmd: 'set', id: c.id, duty });
-      continue;
-    }
-    const temp = sensorValue(f.sensor);
-    // Lost the sensor: run the fan hard rather than guess.
-    const duty = temp == null ? 100 : M.curveDuty(f.points, temp, f.shape);
-    send({ cmd: 'set', id: c.id, duty: Math.max(FLOOR, duty) });
+    const st = smartState.get(c.id) || {};
+    if (f.mode === 'smart') smartState.set(c.id, st);
+    const duty = Smart.duty(f, st, { temps, temp: sensorValue(f.sensor), hot, dt }, FLOOR);
+    send(duty == null ? { cmd: 'auto', id: c.id } : { cmd: 'set', id: c.id, duty });
   }
 }
-setInterval(() => send({ cmd: 'ping' }), 1000); // keeps the sidecar watchdog fed
+setInterval(() => { send({ cmd: 'ping' }); sidecarBeat.check(); }, 1000); // the ping keeps the sidecar watchdog fed
 
 // ---------- Apex / Easy Anti-Cheat guard ----------
 // Process lists come from procwatch.exe (one resident helper, a list every 2 s). If it is missing or exits, the
@@ -795,11 +826,11 @@ function middleClick() {
   let want = null;
   try { const s = fs.statSync(LOOK); if (s.isFile() && s.size < 200 && Math.abs(Date.now() - s.mtimeMs) < 3000) want = V.look(fs.readFileSync(LOOK, 'utf8'), settings.themes); } catch {} // no note: a plain click
   if (!want) return lightsOn(!settings.lighting.on);
-  if (state.guard) return;
+  // While Apex runs the ask is only saved: nothing paints until the reconnect after the game, which uses these settings (Zleep's wake).
   trayChange(() => {
     const L = settings.lighting; L.on = want.on;
     if (want.theme) applyTheme(want.theme); else if (want.on && L.effect === 'off') L.effect = 'static'; // "on" must light something
-    startRender();
+    if (!state.guard) startRender();
   });
 }
 function updateTray(force) {
@@ -950,6 +981,9 @@ app.whenReady().then(() => {
     const rpm = (c) => (state.hw.find((h) => h.name === c.hw)?.sensors.find((s) => s.type === 'Fan' && s.index === c.index) || {}).value;
     fs.writeFileSync(path.join(process.env.RGB_SHOT, 'fans.txt'), state.controls.map((c) => `${c.name}: ${Math.round(rpm(c) ?? -1)} rpm, ${c.value}%, ours ${c.ours}, cfg ${JSON.stringify(settings.fans[c.id] || null)}`).join('\n'));
   }, 10000);
+  // Sleep: fans to the BIOS first. Wake: a fresh sidecar, since the fan chip, the GPU and the USB hub were reset under the old one.
+  powerMonitor.on('suspend', () => { log('sleep: fans back to the BIOS'); asleep = true; send({ cmd: 'autoAll' }); });
+  powerMonitor.on('resume', () => { log('wake: restarting the sensor service'); asleep = false; smartState.clear(); stopSidecar().then(startSidecar); });
   checkGuard();
   setInterval(checkGuard, 4000);
   // Give the guard its first look before touching any device.
@@ -975,7 +1009,7 @@ app.on('before-quit', async (e) => {
   if (quitting) return;
   e.preventDefault();
   quitting = true;
-  setTimeout(() => app.exit(0), 8000); // a stuck step must never leave a windowless copy running (#23)
+  setTimeout(() => app.exit(0), 16000); // a stuck step must never leave a windowless copy running (#23); a hung sidecar takes 4 s plus up to 10 s of rescue
   await G.quit({
     flush: saver.flush,
     restLights, stopSidecar, log,
