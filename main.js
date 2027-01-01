@@ -625,8 +625,8 @@ function installPawnio() {
   setupBusy = 'pawnio'; checkSetup();
   execFile(PAWNIO_SETUP, ['-install'], (e) => {
     log(e ? `setup: PawnIO installer: ${e.message.trim()}` : 'setup: PawnIO installer finished');
-    setupBusy = ''; pawnio = false; // so checkSetup restarts the sidecar, after an update too
-    checkSetup();
+    setupBusy = '';
+    checkSetup(true);
     if (state.drivers.at) checkDrivers();
   });
 }
@@ -636,11 +636,12 @@ state.version = app.getVersion();
 // The bundled PawnIO installer sits under resources/, admin-owned, like the sidecar. Without it, Install opens the download page.
 const PAWNIO_SETUP = path.join(app.isPackaged ? process.resourcesPath : __dirname, 'setup', 'PawnIO_setup.exe');
 let pawnio = false, setupBusy = '';
-function checkSetup() {
+function checkSetup(installed) {
   execFile(SYS('sc.exe'), ['query', 'PawnIO'], { windowsHide: true }, (e, out) => {
-    const fresh = !pawnio && started;
+    const was = pawnio;
     pawnio = !e && /RUNNING/.test(out);
-    if (fresh && pawnio) { state.sensors = { ...state.sensors, ok: false, msg: 'stopped' }; stopSidecar().then(startSidecar); } // the sidecar only finds fan headers once the driver runs
+    // after our installer, or one run by hand; never under a service that already drives board fans
+    if (pawnio && started && (installed || (!was && !state.controls.some((c) => c.kind !== 'hub')))) { state.sensors = { ...state.sensors, ok: false, msg: 'stopped' }; stopSidecar().then(startSidecar); } // the sidecar only finds fan headers once the driver runs
     state.setup = { openrgb: !!findOpenRgb(), pawnio, busy: setupBusy, bundled: fs.existsSync(PAWNIO_SETUP) };
     push();
   });

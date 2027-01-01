@@ -222,8 +222,8 @@ const pages = {
       const join = (...a) => a.filter(Boolean).join(' · ');
       const line = (k, v, dot, act = '') => `<div><span class="k">${dot ? `<span class="dot ${dot}"></span>` : ''}${esc(k)}</span><span class="v">${esc(v)}</span>${act}</div>`;
       $('.ht').classList.toggle('wait', reading());
-      const serr = sensorErr(ST);
-      $('#h-title').textContent = reading() ? 'Reading sensors…' : serr ? (ST.sensors.ok ? 'No admin rights' : 'No sensors') : !ST.sensors.ok ? 'Starting up' : hot ? 'Running hot' : 'All good';
+      const serr = sensorErr(ST) || (!hot && fanErr(ST));
+      $('#h-title').textContent = reading() ? 'Reading sensors…' : serr ? (!ST.sensors.ok ? 'No sensors' : serr.s === 'no admin' ? 'No admin rights' : 'No fan control') : !ST.sensors.ok ? 'Starting up' : hot ? 'Running hot' : 'All good';
       $('#h-title').classList.toggle('et', !!serr);
       $('#h-sub').textContent = ST.guard ? 'Apex is running, so lights and fans are handed back.'
         : reading() ? 'Lighting is on. Temperatures and fans fill in when the hardware scan finishes.'
@@ -1211,9 +1211,9 @@ function suGo(n) {
 }
 function drawSetup() {
   if (!suOpen || !ST || !ST.setup) return;
-  const x = ST.setup, n = ST.controls.length, ie = installErr(ST), fe = fanErr(ST);
+  const x = ST.setup, n = ST.controls.length, ie = lightErr(ST)?.s === 'not found' ? lightErr(ST) : installErr(ST), fe = fanErr(ST);
   const rows = {
-    openrgb: x.openrgb ? ['ok', 'Installed', ''] : ST.drivers.busy === 'openrgb' ? ['wait', 'Installing', ''] : ie ? ['bad', ie.t, ie.btn ? ie.btn[0] : 'Install'] : ['need', 'Not found', 'Install'],
+    openrgb: x.openrgb ? ['ok', 'Installed', ''] : ST.drivers.busy === 'openrgb' ? ['wait', 'Installing', ''] : ie ? ['bad', ie.t, ie.btn ? ie.btn[0] : '', ie.btn && ie.btn[1] !== 'openrgb' && ie.btn[1]] : ['need', 'Not found', 'Install'],
     pawnio: x.busy === 'pawnio' ? ['wait', 'Installing', ''] : x.pawnio ? ['ok', 'Running', ''] : ['need', 'Not installed', x.bundled ? 'Install' : 'Get PawnIO'],
     fans: n ? ['ok', 'Ready · ' + n + ' fan header' + (n === 1 ? '' : 's'), '']
       : ST.guard ? ['wait', 'Paused for Apex', '']

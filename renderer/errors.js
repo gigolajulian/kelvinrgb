@@ -30,7 +30,7 @@ function installErr(st) {
     : /^checksum/.test(m) ? 'The download did not match its checksum, so I did not run it.'
     : /^download failed/.test(m) ? 'The download site answered with an error.'
     : /^installer exit/.test(m) ? 'The installer ended with an error.' : UNKNOWN;
-  return { s: 'not installed', t: 'OpenRGB did not install.', p, det: m, btn: ['install', 'update'].includes(V.openrgb.act) ? ['Install again', 'openrgb'] : null };
+  return { s: 'not installed', t: 'OpenRGB did not install.', p, det: m, btn: V.openrgb.act === '' ? null : V.openrgb.act === 'page' ? ['Get OpenRGB', 'openrgb-page'] : ['Install again', 'openrgb'] }; // act is undefined until the first driver check ends
 }
 function lightErr(st) {
   const o = st.openrgb, s = openrgbWord(o);

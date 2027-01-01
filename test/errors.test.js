@@ -41,6 +41,10 @@ test('unknown errors name no cause, keep the raw text and one button', () => {
   assert.match(all[3].t, /save/);
 });
 
+test('a failed install keeps its button before the first driver check is in', () => {
+  assert.strictEqual(E.installErr(st({ drivers: { msg: 'download failed (503)', busy: '', openrgb: {} } })).btn[1], 'openrgb');
+});
+
 test('service row: admin only when checked', () => {
   const c = { holds: 'Can hide ASUS board and RAM lights from KelvinRGB', failed: { msg: 'FAILED 1052' } };
   assert.strictEqual(E.serviceErr(c), 'I could not stop the service. It can hide ASUS board and RAM lights from me.');
