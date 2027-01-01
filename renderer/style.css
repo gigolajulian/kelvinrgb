@@ -106,7 +106,22 @@ h1 { margin: 0; font-size: 22px; font-weight: 600; letter-spacing: -.01em; }
 .btn { height: 34px; padding: 0 14px; border-radius: 8px; border: 1px solid var(--line2); background: rgba(255,255,255,.04); font-size: 13px; white-space: nowrap; }
 .btn:hover { background: rgba(255,255,255,.08); }
 .btn.p { background: var(--acc); border-color: var(--acc); color: #071012; font-weight: 500; }
+.btn.go { background: var(--bad); border-color: var(--bad); color: #111; font-weight: 500; }
+.btn.go:hover { background: color-mix(in srgb, var(--bad) 88%, #fff); }
 .btn:disabled { opacity: .45; cursor: default; }
+/* Errors (errors.js): red headline, what it means, one red button, raw text behind Details. */
+.et, .sheet li small.et, .sheet li.on .state.et { color: var(--bad); }
+p.et { margin: 0; font-weight: 500; }
+.ep { margin: 2px 0 0; font-size: 13px; color: var(--soft); max-width: 70ch; }
+.ep + .btn { margin-top: 12px; }
+.set > .inl { display: block; }
+.drv + .inl, .inl + .inl { border-top: 1px solid var(--line); margin: 12px 4px 0; padding-top: 12px; }
+.det { margin-top: 8px; }
+.det summary { list-style: none; display: inline-flex; align-items: center; gap: 7px; min-height: 28px; font-size: 12px; color: var(--soft); }
+.det summary::before { content: ""; width: 5px; height: 5px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); transition: transform .15s ease-out; }
+.det[open] summary::before { transform: rotate(45deg); }
+.det pre { margin: 4px 0 2px; padding: 9px 11px; border-radius: 8px; background: rgba(0,0,0,.35); color: var(--soft); font: 11.5px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.sheet li .det { margin-top: 2px; }
 select.btn { padding: 0 10px; }
 select option { background: #16181a; }
 input[type=text] { height: 34px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--line2); background: rgba(0,0,0,.3); font-size: 13px; }
@@ -275,6 +290,7 @@ main .cards { grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); }
 .su-status .dot { transition: background-color .25s; }
 .su-status[data-s=ok] .dot { background: var(--ok); }
 .su-status[data-s=need] .dot { background: var(--warn); }
+.su-status[data-s=bad] .dot { background: var(--bad); } .su-status[data-s=bad] .t { color: var(--bad); }
 .fr .foot { margin-top: auto; display: flex; align-items: center; gap: 16px; padding-top: 22px; }
 .fr .hint { display: flex; align-items: center; gap: 10px; color: var(--soft); font-size: 13.5px; margin-top: 20px; }
 .fr .hint svg { flex: none; }

@@ -68,6 +68,7 @@ const saver = S.saver(writeSettings, 300);
 const save = saver.save;
 
 // ---------- shared state pushed to the window ----------
+const { sensorWord, openrgbWord } = require('./renderer/errors');
 const state = {
   openrgb: { ok: false, msg: 'connecting' },
   sensors: { ok: false, msg: 'starting', admin: isAdmin(), unclean: false },
@@ -465,7 +466,7 @@ function stopConflictService(name) {
     if (err && !/1062/.test(stdout)) { // 1062 = already stopped
       log(`conflicts: sc stop ${svc} failed: ${stdout.trim() || err.message}`);
       const c = state.conflicts?.find((x) => x.name === name);
-      if (c) { c.note = 'Could not stop the service. KelvinRGB needs to run as admin.'; c.service = false; push(); }
+      if (c) { c.failed = { admin: err.code === 5 && !isAdmin(), msg: stdout.trim() || err.message }; c.service = false; push(); }
     } else { notify(`KelvinRGB stopped ${svc} until the next restart.`); rescanSoon(); }
     setTimeout(checkGuard, 1500); // the service process takes a moment to exit
   });
@@ -514,13 +515,15 @@ ipcMain.handle('get', (e) => (ours(e) ? { settings, state, floor: FLOOR, smart: 
 // This copies the page to the clipboard instead, on the solid background (the glass would paste as see-through).
 ipcMain.handle('shot', async (e) => {
   if (!ours(e) || !win) return false;
-  const img = await win.webContents.capturePage();
-  const { width, height } = img.getSize(), px = img.toBitmap(); // BGRA, premultiplied alpha
-  for (let i = 0; i < px.length; i += 4) { const k = 1 - px[i + 3] / 255; px[i] += 0x0c * k; px[i + 1] += 0x0b * k; px[i + 2] += 0x0a * k; px[i + 3] = 255; }
-  const png = nativeImage.createFromBitmap(px, { width, height }).toPNG();
-  await clipboard.write([new ClipboardItem({ 'image/png': new Blob([png], { type: 'image/png' }) })]);
-  log(`screenshot copied (${width}x${height})`);
-  return true;
+  try {
+    const img = await win.webContents.capturePage();
+    const { width, height } = img.getSize(), px = img.toBitmap(); // BGRA, premultiplied alpha
+    for (let i = 0; i < px.length; i += 4) { const k = 1 - px[i + 3] / 255; px[i] += 0x0c * k; px[i + 1] += 0x0b * k; px[i + 2] += 0x0a * k; px[i + 3] = 255; }
+    const png = nativeImage.createFromBitmap(px, { width, height }).toPNG();
+    await clipboard.write([new ClipboardItem({ 'image/png': new Blob([png], { type: 'image/png' }) })]);
+    log(`screenshot copied (${width}x${height})`);
+    return true;
+  } catch (err) { log(`screenshot: ${err.message}`); return false; }
 });
 on('lighting', (patch) => { const p = V.lighting(patch); if (!p) return; Object.assign(settings.lighting, p); save(); startRender(); updateTray(); });
 on('device', (key, patch) => {
@@ -575,7 +578,9 @@ on('glass', (v) => { settings.glass = v === true; save(); applyGlass(); });
 on('splash', (v) => { settings.splash = v === true; save(); });
 on('openLog', () => shell.openPath(logFile)); // fixed path, nothing taken from the renderer
 // Settings backup: the user picks the file in a system dialog; an import goes through the same gates as settings.json.
-on('backup', async (a) => {
+// Answers null when it worked or was cancelled, else { op, foreign, msg } for renderer/errors.js.
+ipcMain.handle('backup', async (e, a) => {
+  if (!ours(e)) { log('ipc: dropped backup'); return null; }
   const filters = [{ name: 'KelvinRGB settings', extensions: ['json'] }];
   try {
     if (a === 'export') {
@@ -583,21 +588,22 @@ on('backup', async (a) => {
       if (!r.canceled && r.filePath) { S.writeAtomic(r.filePath, JSON.stringify(settings, null, 2)); log(`backup: saved ${r.filePath}`); }
     } else if (a === 'import') {
       const r = await dialog.showOpenDialog(win, { properties: ['openFile'], filters });
-      if (r.canceled || !r.filePaths[0]) return;
+      if (r.canceled || !r.filePaths[0]) return null;
       settings = S.parseBackup(fs.readFileSync(r.filePaths[0], 'utf8'), (raw) => V.settings(raw, DEFAULTS, FLOOR));
       save(); startRender(); driveFans(); applyGlass();
       if (win && !win.isDestroyed()) win.webContents.send('settings', settings);
       updateTray(true);
       log(`backup: loaded ${r.filePaths[0]}`);
     }
-  } catch (e) { log(`backup: ${e.message}`); dialog.showErrorBox('KelvinRGB', `Could not load the backup: ${e.message}`); }
+    return null;
+  } catch (x) { log(`backup: ${x.message}`); return { op: a, foreign: x instanceof SyntaxError || /^not a KelvinRGB backup/.test(x.message), msg: x.message }; }
 });
 on('quit', () => app.quit());
 on('autostart', (v) => setAutostart(v === true));
 on('update', (a) => { if (a === 'check') updater.check(true); else if (a === 'install') updater.install(); else if (a === 'releases') shell.openExternal(U.RELEASES); else if (a === 'openrgb') shell.openExternal('https://openrgb.org'); });
 on('setupSeen', () => { settings.setupSeen = true; save(); });
 on('drivers', (a) => {
-  if (a === 'check') return checkDrivers();
+  if (a === 'check') { if (!driversBusy) state.drivers.msg = ''; return checkDrivers(); }
   if (a === 'openrgb-page') return shell.openExternal(D.OPENRGB.page);
   if (a === 'pawnio-page') return shell.openExternal('https://github.com/namazso/PawnIO.Setup/releases');
   if (state.guard || driversBusy) return; // nothing installs while Apex or EAC runs
@@ -675,7 +681,7 @@ function wuDrivers() {
 }
 function checkDrivers() {
   if (state.drivers.checking) return;
-  state.drivers = { ...state.drivers, checking: true, msg: driversBusy ? state.drivers.msg : '' }; push();
+  state.drivers = { ...state.drivers, checking: true }; push();
   updater.check(true);
   const env = { ...process.env, KRGB_LHM: path.join(path.dirname(SIDECAR), 'lib', 'LibreHardwareMonitorLib.dll') };
   execFile(SYS('WindowsPowerShell\\v1.0\\powershell.exe'), ['-NoProfile', '-NonInteractive', '-Command', DRIVER_QUERY], { windowsHide: true, env, maxBuffer: 32 * 1024 * 1024, timeout: 60000 }, async (e, out) => {
@@ -717,7 +723,7 @@ async function installOpenRgb() {
     log(`drivers: OpenRGB ${D.OPENRGB.v} installed, installer deleted`);
   } catch (e) {
     log(`drivers: OpenRGB install: ${e.message}`);
-    state.drivers = { ...state.drivers, msg: `OpenRGB: ${e.message}` };
+    state.drivers = { ...state.drivers, msg: e.message };
   }
   driversBusy = ''; state.drivers = { ...state.drivers, busy: '' };
   checkSetup(); checkDrivers();
@@ -733,7 +739,7 @@ const updater = U.create({
 });
 state.update = { ...updater.view(), kind: 'idle' };
 if (app.isPackaged) U.sweep(path.join(process.env.SystemRoot || 'C:\\Windows', 'Temp')); // installers left from the last update
-function updateItem() { const v = updater.view(); return { label: v.text, enabled: !!v.action, click: () => (v.action === 'install' ? updater.install() : updater.check(true)) }; }
+function updateItem() { const v = updater.view(); return { label: v.text + (v.msg ? '. Try again' : ''), enabled: !!v.action, click: () => (v.action === 'install' ? updater.install() : updater.check(true)) }; }
 
 // ---------- start with Windows ----------
 // A scheduled task at logon with highest privileges, so there is no admin prompt every login.
@@ -815,7 +821,7 @@ function updateTray(force) {
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: `Lights ${lights}`, enabled: false },
     { label: temps, enabled: false },
-    { label: `OpenRGB ${state.openrgb.ok ? 'connected' : state.openrgb.msg} · Sensors ${state.sensors.ok ? 'live' : state.sensors.msg}`, enabled: false },
+    { label: `OpenRGB ${state.openrgb.ok ? 'connected' : openrgbWord(state.openrgb)} · Sensors ${state.sensors.ok ? 'live' : sensorWord(state.sensors)}`, enabled: false },
     { type: 'separator' },
     { label: 'Open KelvinRGB', click: showWindow },
     { type: 'separator' },
