@@ -15,6 +15,7 @@ const G = require('./lib/guard');
 const U = require('./lib/update');
 const D = require('./lib/drivers');
 const S = require('./lib/store');
+const NO_LIMIT = require('./lib/tasklimit');
 
 const FLOOR = 25;
 const GUARD_PROCS = ['r5apex.exe', 'r5apex_dx12.exe', 'easyanticheat.exe', 'easyanticheat_eos.exe'];
@@ -752,7 +753,15 @@ const autostartSupported = () => app.isPackaged && process.execPath.toLowerCase(
 function readAutostart() {
   state.autostart = { supported: autostartSupported(), on: false };
   if (!state.autostart.supported) return;
-  execFile(SYS('schtasks.exe'), ['/Query', '/TN', TASK], { windowsHide: true }, (err) => { state.autostart.on = !err; push(); updateTray(true); });
+  execFile(SYS('schtasks.exe'), ['/Query', '/TN', TASK], { windowsHide: true }, (err) => { state.autostart.on = !err; push(); updateTray(true); if (!err) keepRunning(); });
+}
+// Windows gives a task made by schtasks a 3 day limit and ends it on battery: KelvinRGB then vanished with the fans back on BIOS (2026-12-31).
+// Also mends the task of an older version; a copy already started by that task keeps its limit until the next login.
+function keepRunning() {
+  const env = { ...process.env, PSModulePath: SYS('WindowsPowerShell\\v1.0\\Modules') }; // an elevated app loads Windows' own modules only
+  execFile(SYS('WindowsPowerShell\\v1.0\\powershell.exe'), ['-NoProfile', '-NonInteractive', '-Command', NO_LIMIT(TASK)], { windowsHide: true, env }, (err, out, se) => {
+    if (err) log(`autostart: time limit: ${(se || err.message).trim()}`); else if (out.trim()) log('autostart: time limit removed');
+  });
 }
 function setAutostart(on) {
   if (!autostartSupported()) return;
