@@ -40,4 +40,5 @@ One line each, checked on every mock and build:
 - Numbers tabular. Lighting colors never tint the interface beyond the ambient glow.
 - A swatch that shows a colour value (quick colours, device chips, the Lighting pad) is content, not chrome. Selected rings on swatches use `--ink` and give way to the focus ring.
 - Check with glass on and off (`html.flat`).
+- Errors: the headline of every failed state is `--bad`. One sentence on what happened, one on what it means, at most one button (`.btn.go`, filled `--bad`, ink `#111`), raw text behind Details where the surface can hold it. Name a cause only when the code checks it; an unknown error says so and keeps its raw text. The app speaks as "I". Waiting and paused are not errors and stay neutral. Copy lives in `renderer/errors.js`.
 - Progress never runs ahead of the truth: a ring or bar may ease toward the running step's end, but reaches it only when that step is done.

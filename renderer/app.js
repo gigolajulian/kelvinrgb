@@ -53,18 +53,22 @@ function driverSummary() {
   const text = [missing && `${missing} driver${missing > 1 ? 's' : ''} missing`, ups && `${ups} update${ups > 1 ? 's' : ''}`].filter(Boolean).join(' · ');
   return { missing, ups, n: missing + ups, text, checking: !!V.checking || !V.at };
 }
-// Why the Cooling page has no fans, and the one step that fixes it.
-function fanHelp() {
-  const m = ST ? ST.sensors : { ok: false, msg: 'starting' };
+// No fans and nothing failed: what the Fans page waits for. Failures come from fanErr (errors.js).
+function fanWait() {
   if (ST && ST.guard) return 'Fans are back on BIOS while Apex runs. They return when the game closes.';
-  if (reading()) return 'Reading sensors… Fans show up here when the hardware scan finishes, about 10 s after start.';
-  if (/missing/.test(m.msg)) return 'The sensor service files are missing. Reinstall KelvinRGB from the latest release.';
-  if (!m.ok) return `The sensor service is not running (${m.msg}).`;
-  if (m.admin === false) return 'KelvinRGB is not running as admin. Close it and start it again, then click Yes on the Windows prompt.';
-  return 'No fan controller answered. Install the PawnIO driver (pawnio.eu), then restart KelvinRGB. Fans on a hub or the GPU are not controlled here.';
+  if (ST && ST.setup && ST.setup.busy === 'pawnio') return 'Installing the PawnIO driver.';
+  if (reading() || (ST && ST.sensors.ok && !ST.hw.length)) return 'Reading sensors… Fans show up here when the hardware scan finishes, about 10 s after start.';
+  return ST && ST.controls.length ? 'No fan header reports a spinning fan.' : 'Starting the sensor service.';
 }
 // main.js opens the window before the ~10 s sensors scan finishes (PERF-2): pages show a waiting state meanwhile.
 const reading = () => !!ST && !ST.sensors.ok && ST.sensors.msg === 'reading sensors';
+// An error from errors.js as a block: headline, meaning, one button, raw text behind Details. Short: only the two sentences, in a line.
+const detHtml = (t) => (t ? `<details class="det"><summary>Details</summary><pre>${esc(t)}</pre></details>` : '');
+const errHtml = (e) => `<p class="et">${esc(e.t)}</p><p class="ep">${esc(e.p)}</p>${e.btn ? `<button class="btn go" data-fix="${e.btn[1]}" ${ST.guard && /^(openrgb|pawnio)$/.test(e.btn[1]) ? 'disabled' : ''}>${esc(e.btn[0])}</button>` : ''}${detHtml(e.det)}`;
+const lightWait = () => (ST.guard ? 'Lights are handed back while Apex runs. They return when the game closes.' : ST.openrgb.ok ? 'OpenRGB found no lights.' : ST.drivers.busy === 'openrgb' ? 'Installing OpenRGB.' : 'Waiting for OpenRGB.');
+const errLine = (e) => `<span class="et">${esc(e.t)}</span> ${esc(e.p)}`;
+// Redraw only when the content changes, so focus, clicks and an open Details survive state ticks.
+const put = (sel, html) => { const el = $(sel); if (el.dataset.html !== html) { el.dataset.html = html; el.innerHTML = html; } };
 const sensorById = (id) => sensors().find((s) => s.id === id) || null;
 // Who drives this fan now (#26): another fan app, KelvinRGB, the hub's own default, or the BIOS.
 const fanApp = (c) => (ST.fanApps || []).find((a) => a.scope === 'all' || a.scope === (c.kind === 'hub' ? 'hub' : 'board'));
@@ -218,10 +222,13 @@ const pages = {
       const join = (...a) => a.filter(Boolean).join(' · ');
       const line = (k, v, dot, act = '') => `<div><span class="k">${dot ? `<span class="dot ${dot}"></span>` : ''}${esc(k)}</span><span class="v">${esc(v)}</span>${act}</div>`;
       $('.ht').classList.toggle('wait', reading());
-      $('#h-title').textContent = reading() ? 'Reading sensors…' : !ST.sensors.ok ? 'Starting up' : hot ? 'Running hot' : 'All good';
+      const serr = sensorErr(ST) || (!hot && fanErr(ST));
+      $('#h-title').textContent = reading() ? 'Reading sensors…' : serr ? (!ST.sensors.ok ? 'No sensors' : serr.s === 'no admin' ? 'No admin rights' : 'No fan control') : !ST.sensors.ok ? 'Starting up' : hot ? 'Running hot' : 'All good';
+      $('#h-title').classList.toggle('et', !!serr);
       $('#h-sub').textContent = ST.guard ? 'Apex is running, so lights and fans are handed back.'
         : reading() ? 'Lighting is on. Temperatures and fans fill in when the hardware scan finishes.'
-        : !ST.sensors.ok ? `Waiting for sensors (${ST.sensors.msg}) and OpenRGB (${ST.openrgb.msg}).`
+        : serr ? `${serr.t} ${serr.p}`
+        : !ST.sensors.ok ? `Waiting for sensors (${sensorWord(ST.sensors)}) and OpenRGB (${ST.openrgb.ok ? 'connected' : openrgbWord(ST.openrgb)}).`
         : hot ? 'A temperature is over 85 °C.' : 'Nothing over limit. The lines show the last minute.';
 
       $('#h-cpu').textContent = val(ct); $('#h-cpu-r').textContent = cp ? `${val(cp)} W` : '';
@@ -249,8 +256,6 @@ const pages = {
       const br = $('#h-bright');
       if (document.activeElement !== br) br.value = L.brightness;
       br.style.setProperty('--p', br.value + '%'); $('#h-bright-v').textContent = br.value + '%';
-      // Rows with buttons only rebuild when their content changes, so focus and clicks survive state ticks.
-      const put = (sel, html) => { const el = $(sel); if (el.dataset.html !== html) { el.dataset.html = html; el.innerHTML = html; } };
       put('#h-dev', (ST.devices.length ? pages.lighting.groups() : []).map((g) => {
         const d = g.devs[0], z = pages.lighting.colourZones(d)[0] ?? 0;
         return `<button class="chip" data-go="lighting"><span class="sw" style="background:${zoneColor(d, z)}"></span>${esc(g.name)}${g.devs.length > 1 ? ` × ${g.devs.length}` : ''}</button>`;
@@ -261,9 +266,10 @@ const pages = {
       $$('#h-fan [data-v]').forEach((b) => { b.setAttribute('aria-pressed', b.dataset.v === cur); b.disabled = !fans.length || !!ST.guard; });
       const set = fans.filter((c) => S.fans[c.id] && S.fans[c.id].mode !== 'bios' && !fanApp(c)).length;
       const apps = [...new Set((ST.fanApps || []).map((a) => a.label))].join(', ');
-      $('#h-fan-s').textContent = !fans.length || ST.guard ? fanHelp()
+      const ferr = fanErr(ST);
+      $('#h-fan-s').innerHTML = ferr ? errLine(ferr) : esc(!fans.length || ST.guard ? fanWait()
         : !set ? `No curves set: ${apps || 'BIOS'} in control`
-        : `${cur === 'Smart' && !apps ? `Smart on ${fans.filter(smartRole).length} fans, follows CPU, GPU and chipset` : cur && !apps ? `${cur} on all ${fans.length} fans` : `KelvinRGB drives ${set} of ${fans.length} fans`}${apps ? ` · ${apps} running` : ''} · never below ${FLOOR}%`;
+        : `${cur === 'Smart' && !apps ? `Smart on ${fans.filter(smartRole).length} fans, follows CPU, GPU and chipset` : cur && !apps ? `${cur} on all ${fans.length} fans` : `KelvinRGB drives ${set} of ${fans.length} fans`}${apps ? ` · ${apps} running` : ''} · never below ${FLOOR}%`);
       $('#h-fan-l').innerHTML = fans.map((c, i) => {
         const duty = c.value >= 0 ? Math.round(c.value) : null;
         return `<div class="${fanEmpty(c) ? 'empty' : ''}" title="${esc(fanOwner(c))}"><span class="k">${esc(fanName(c))}</span><span class="v">${fanEmpty(c) ? 'empty' : rpms[i] != null ? `${rpms[i]} rpm` : ''}</span><span class="meter"><i style="width:${duty ?? 0}%"></i></span><span class="v p">${duty != null ? duty + '%' : '-'}</span></div>`;
@@ -284,7 +290,7 @@ const pages = {
         line('Drivers', [wbad && `${wbad} missing`, wup && `${wup} update${wup > 1 ? 's' : ''} out`].filter(Boolean).join(' · ') || `${win.length} of ${win.length} in place`, wbad ? 'bad' : wup ? 'warn' : 'ok'),
         line('PawnIO', ...part(V.pawnio)),
         head('kelvinrgb'),
-        line('KelvinRGB', up ? `${ST.version} · ${u.v} ready` : `${ST.version} · up to date`, up ? 'warn' : 'ok', up && !ST.guard ? '<button class="btn p" data-upd="1">Update</button>' : ''),
+        line('KelvinRGB', `${ST.version} · ${up ? `${u.v} ready` : updateErr(u)?.s || 'up to date'}`, up ? 'warn' : updateErr(u) ? 'bad' : 'ok', up && !ST.guard ? '<button class="btn p" data-upd="1">Update</button>' : ''),
         line('OpenRGB', ...part(V.openrgb)),
       ].join(''));
     },
@@ -309,7 +315,7 @@ const pages = {
     },
     build() {
       this.dragging = false; // a tray change can rebuild mid-drag
-      main.innerHTML = `<div class="g lg-all" id="l-all"></div><div class="g lg-pal" id="l-pal"></div><div class="g" id="l-strips"></div><div class="lgrid" id="l-grid"></div>`;
+      main.innerHTML = `<div class="g lg-all" id="l-all"></div><div class="g lg-pal" id="l-pal"></div><div class="g" id="l-strips"></div><div class="g" id="l-err" aria-live="polite" hidden></div><div class="lgrid" id="l-grid"></div>`;
       this.strips();
       $('#l-pal').onclick = (e) => this.palClick(e);
       $('#l-pal').onkeydown = (e) => { if (e.key === 'Enter' && e.target.id === 'l-tname') this.saveTheme(); };
@@ -384,7 +390,7 @@ const pages = {
       const had = document.activeElement && document.activeElement.closest && document.activeElement.closest('#l-case .dev');
       queueMicrotask(() => { if (had) $(`#l-case .dev[data-k="${CSS.escape(had.dataset.k)}"]`)?.focus(); });
       this.stripSig = this.caseSig();
-      if (!ST || !ST.layout.length) { el.innerHTML = '<span class="lbl">case</span><span class="sub">Waiting for OpenRGB.</span>'; return; }
+      if (!ST || !ST.layout.length) { el.innerHTML = '<span class="lbl">case</span><span class="sub" style="margin-left:12px">No lights yet.</span>'; return; }
       const DRAW = {
         ram: (p) => `<rect x="0" y="0" width="${p.w}" height="${p.h}" rx="2" class="bd"/>`,
         cooler: () => '<circle cx="60" cy="60" r="56" class="bd"/><circle cx="60" cy="60" r="34" class="hub"/>',
@@ -626,7 +632,7 @@ const pages = {
     resetRow(g) { return `<div class="row" style="margin-top:auto"><button class="btn" data-reset="${esc(g.key)}" ${this.changed(g) ? '' : 'disabled'}>Back to the global look</button></div>`; },
     draw() {
       const grid = $('#l-grid'); if (!grid || page !== 'lighting') return;
-      if (!ST.devices.length) { grid.innerHTML = `<div class="g"><p class="helptext">${esc(ST.openrgb.msg)}. Waiting for OpenRGB.</p></div>`; return; }
+      if (!ST.devices.length) { grid.innerHTML = ''; this.sig = ''; return; }
       const gs = this.groups();
       if (this.open && !gs.find((g) => g.key === this.open)) this.open = this.zone = null;
       const a = document.activeElement, fk = a && a.dataset && ['open', 'on', 'bright', 'zone', 'reset', 'c'].find((x) => x in a.dataset), fv = fk && a.dataset[fk], fid = a && a.id;
@@ -728,6 +734,8 @@ const pages = {
     },
     live() {
       if ($('#l-temp')) $('#l-temp').innerHTML = this.tempText(); // fixed text plus a number, nothing from outside
+      const e = $('#l-err') && lightErr(ST);
+      if ($('#l-err')) { $('#l-err').hidden = !e && ST.devices.length > 0; put('#l-err', e ? errHtml(e) : `<p class="helptext">${lightWait()}</p>`); }
       if (this.dragging || !$('#l-grid')) return;
       if (ST.devices.map((d) => d.key).join() !== this.sig) this.draw(); else this.refresh();
     },
@@ -755,10 +763,11 @@ const pages = {
     live() {
       if (page !== 'drivers' || !$('#v-hw')) return;
       const V = ST.drivers, u = ST.update || {}, g = !!ST.guard;
-      const sig = JSON.stringify([V, u, g, ST.version, ST.setup, ST.sensors.ok, ST.openrgb.ok, ST.devices.map((d) => [d.key, d.firmware])]);
+      const sig = JSON.stringify([V, u, g, ST.version, ST.setup, ST.sensors, ST.openrgb, ST.devices.map((d) => [d.key, d.firmware])]);
       if (sig === this.sig) return;
       this.sig = sig;
-      const a = document.activeElement, fk = a && a.dataset && ['drv', 'upd', 'rescan'].find((x) => x in a.dataset), fv = fk && a.dataset[fk];
+      const open = $$('#v .det[open] pre').map((p) => p.textContent); // Details stay open across the rebuild
+      const a = document.activeElement, fk = a && a.dataset && ['drv', 'upd', 'rescan', 'fix'].find((x) => x in a.dataset), fv = fk && a.dataset[fk];
       const tag = (v) => String(v || '').replace(/^(release_|v)/i, '').replace(/^(\d+\.\d+\.\d+)\.0$/, '$1');
       const btn = (attr, label, primary) => `<button class="btn${primary ? ' p' : ''}" ${attr} ${g ? 'disabled' : ''}>${label}</button>`;
       const row = (n, what, inst, latest, dot, status, act, busy) => `<div class="r"><div><span class="nm">${esc(n)}</span><span class="what">${esc(what)}</span></div>
@@ -766,18 +775,19 @@ const pages = {
         <div><div class="st t-${busy ? 'acc' : dot}"><span class="dot ${busy ? 'acc' : dot}"></span>${esc(busy ? 'Installing' : status)}</div></div>
         <div class="act">${busy ? '' : act}</div></div>`;
       const head = (a1, b1, c1) => `<div class="hrow"><span class="lbl">${a1}</span><span class="lbl">${b1}</span><span class="lbl">${c1}</span><span class="lbl">status</span><span class="lbl act"></span></div>`;
-      const sec = (lbl, right, body, note) => `<div class="row"><span class="lbl grow">${lbl}</span>${right}</div><div class="drv">${body}</div>${note ? `<p class="helptext">${note}</p>` : ''}`;
+      const sec = (lbl, right, body, note, errs = []) => `<div class="row"><span class="lbl grow">${lbl}</span>${right}</div><div class="drv">${body}</div>${errs.filter(Boolean).map((e) => `<div class="inl">${errHtml(e)}</div>`).join('')}${note ? `<p class="helptext">${note}</p>` : ''}`;
 
       // hardware: OpenRGB's devices, same-name sticks on one row
       const gs = ST.devices.length ? pages.lighting.groups() : [];
       const hw = gs.map((x) => {
         const fw = [...new Set(x.devs.map((d) => d.firmware).filter(Boolean))].join(', ');
         return `<div class="r"><div><span class="nm">${esc(x.name)}${x.devs.length > 1 ? ` × ${x.devs.length}` : ''}</span><span class="what">${esc(pages.lighting.sub(x))}</span></div>
-          <div class="v span2${fw ? '' : ' dim'}">${esc(fw || 'not reported')}</div><div><div class="st"><span class="dot ok"></span>Seen by OpenRGB</div></div><div class="act"></div></div>`;
+          <div class="v span2${fw ? '' : ' dim'}">${esc(fw || 'not reported')}</div><div><div class="st">${ST.openrgb.ok ? '<span class="dot ok"></span>Seen by OpenRGB' : '<span class="dot"></span>Not connected'}</div></div><div class="act"></div></div>`;
       }).join('');
+      const lerr = lightErr(ST), uerr = updateErr(u), ierr = installErr(ST);
       $('#v-hw').innerHTML = sec('hardware', `<button class="btn" data-rescan="1">Rescan</button>`,
         `<div class="hrow"><span class="lbl">device</span><span class="lbl span2">firmware</span><span class="lbl">status</span><span class="lbl act"></span></div>${hw}`,
-        gs.length ? "Firmware is what each device reports to OpenRGB. No maker publishes firmware versions KelvinRGB can check, so firmware gets no update colour. Updates come from the maker's own tool." : `${esc(ST.openrgb.msg)}. Devices show once OpenRGB runs.`);
+        lerr ? errLine(lerr) : gs.length ? "Firmware is what each device reports to OpenRGB. No maker publishes firmware versions KelvinRGB can check, so firmware gets no update colour. Updates come from the maker's own tool." : lightWait());
 
       // windows drivers, PawnIO first since KelvinRGB can install it
       const P = V.pawnio || {}, pBusy = ST.setup && ST.setup.busy === 'pawnio';
@@ -798,15 +808,17 @@ const pages = {
       const kLatest = up ? u.v : u.kind === 'current' ? ST.version : '';
       const major = (v) => parseInt(String(v || '0'), 10) || 0;
       const kelvin = row('KelvinRGB', 'This app. Updates from GitHub releases.', ST.version, kLatest, up ? (major(u.v) > major(ST.version) ? 'bad' : 'warn') : u.kind === 'failed' ? 'bad' : kLatest ? 'ok' : 'dim',
-        up ? 'Update available' : uBusy ? u.text : u.kind === 'failed' ? u.text : u.kind === 'checking' ? 'Checking' : 'Up to date', up ? btn('data-upd="1"', 'Update', 1) : '', false);
+        up ? 'Update available' : uBusy ? u.text : uerr ? uerr.s[0].toUpperCase() + uerr.s.slice(1) : u.kind === 'checking' ? 'Checking' : 'Up to date', up ? btn('data-upd="1"', 'Update', 1) : '', false);
       const O = V.openrgb || {}, oBusy = V.busy === 'openrgb';
       const oAct = { install: btn('data-drv="openrgb"', 'Install', 1), update: btn('data-drv="openrgb"', 'Update', 1), page: btn('data-drv="openrgb-page"', 'Get', !O.installed) }[O.act] || '';
       const orgb = row('OpenRGB', 'Talks to the lights. Server on 127.0.0.1:6742.', tag(O.installed), tag(O.latest), O.tone || 'dim',
-        !O.installed ? 'Not installed' : O.tone === 'warn' || O.tone === 'bad' ? 'Update available' : ST.openrgb.ok ? 'Running' : ST.openrgb.msg, oAct, oBusy);
+        !O.installed ? 'Not installed' : O.tone === 'warn' || O.tone === 'bad' ? 'Update available' : ST.openrgb.ok ? 'Running' : openrgbWord(ST.openrgb), ierr?.btn ? '' : oAct, oBusy);
       const lhm = V.lhm ? V.lhm.replace(/\.0$/, '') : '';
-      const sens = row('Sensor service', 'KelvinRGB sidecar on LibreHardwareMonitorLib. Updates with KelvinRGB.', lhm, lhm, ST.sensors.ok ? 'ok' : 'warn', ST.sensors.ok ? 'Live' : ST.sensors.msg, '', false);
+      const sens = row('Sensor service', 'KelvinRGB sidecar on LibreHardwareMonitorLib. Updates with KelvinRGB.', lhm, lhm, ST.sensors.ok ? 'ok' : sensorErr(ST) ? 'bad' : 'warn', ST.sensors.ok ? 'Live' : sensorWord(ST.sensors), '', false);
       $('#v-app').innerHTML = sec('kelvinrgb', '', head('part', 'installed', 'latest') + kelvin + orgb + sens,
-        (V.msg ? `<span style="color:var(--bad)">${esc(V.msg)}.</span> ` : '') + 'Each download is checked against its pinned hash, runs once, then gets deleted.');
+        'Each download is checked against its pinned hash, runs once, then gets deleted.', [uerr, ierr]);
+
+      for (const d of $$('#v .det')) d.open = open.includes($('pre', d).textContent);
 
       const { missing, ups } = driverSummary();
       $('#v-sub').textContent = `${gs.length} devices · ${(V.windows || []).length + 1} drivers · ${[missing && `${missing} missing`, ups && `${ups} update${ups > 1 ? 's' : ''}`].filter(Boolean).join(' · ') || 'all set'}`
@@ -831,6 +843,7 @@ const pages = {
       main.innerHTML = `<div class="hd"><h1>Fans</h1><span class="sub">Never below ${FLOOR}%. If KelvinRGB stops, board fans go back to the BIOS and hub fans to 100%.</span></div>
       <p class="helptext" id="c-busy" hidden></p>
       <p class="helptext" id="c-unclean" hidden>The sensor service was force-killed earlier this boot, so fans left on BIOS are held at 100% until you reboot.</p>
+      <div class="g" id="c-err" aria-live="polite" hidden></div>
       ${c ? `<div class="grid" style="grid-template-columns:270px minmax(0,1fr);align-items:start">
         <div class="g" style="padding:8px" id="c-list"></div>
         <div class="g" style="display:flex;flex-direction:column;gap:14px">
@@ -845,8 +858,8 @@ const pages = {
             <label class="row c-man"><span class="lbl">preset</span><select class="btn" id="c-preset"><option value="">Choose</option>${Object.keys(PRESETS).map((p) => `<option>${p}</option>`).join('')}</select></label>
             <span class="grow"></span><span class="lbl" id="c-dirty"></span><button class="btn" id="c-apply-all">Apply to all fans</button><button class="btn p" id="c-apply">Apply</button>
           </div>
-        </div></div>` : `<div class="g"><p class="helptext">${esc(fanHelp())}</p></div>`}`;
-      if (!c) return;
+        </div></div>` : ''}`;
+      if (!c) { if (ST && !ST.guard) rgb.setup('recheck'); return; } // PawnIO may have been installed by hand since start
       $$('[data-seg]').forEach((g) => (g.onclick = (e) => {
         const b = e.target.closest('button'); if (!b) return;
         f[g.dataset.seg] = b.dataset.v;
@@ -945,6 +958,10 @@ const pages = {
       svg.oncontextmenu = (e) => { e.preventDefault(); if (f.mode !== 'smart' && e.target.classList.contains('pt') && f.points.length > 2) { f.points.splice(+e.target.dataset.i, 1); this.drawCurve(); this.dirty(); } };
     },
     live() {
+      if (!$('#c-err')) return;
+      const e = fanErr(ST);
+      $('#c-err').hidden = !e && !!this.sel;
+      put('#c-err', e ? errHtml(e) : `<p class="helptext">${esc(fanWait())}</p>`);
       const box = $('#c-list'); if (!box) return;
       $('#c-unclean').hidden = !ST.sensors.unclean;
       box.innerHTML = shownFans().map((c) => {
@@ -988,7 +1005,9 @@ const pages = {
         </div></div>
         <div class="g" style="padding:6px 16px"><div class="set">
           <div><span class="t"><span>Settings backup</span><span>Colours, devices and fan curves in one file</span></span><span class="row" style="gap:8px"><button class="btn" id="s-exp">Export</button><button class="btn" id="s-imp">Import</button></span></div>
+          <div class="inl" id="s-bak" role="alert" hidden></div>
           <div><span class="t"><span>Updates</span><span id="s-upd-t">Checks GitHub quietly at start and every 6 hours</span></span><span class="row" style="gap:8px"><button class="btn" id="s-upd">Check</button><button class="btn" id="s-rel">Releases</button></span></div>
+          <div class="inl" id="s-upd-e" aria-live="polite" hidden></div>
           <div><span class="t"><span>About</span><span class="mono">Made by Julian · Powered by <a href="#" id="s-orgb-link" style="color:var(--acc)">OpenRGB</a></span></span><span class="mono sub" id="s-ver"></span></div>
           <div><span class="t"><span>Quit KelvinRGB</span><span>Closing or minimizing the window keeps KelvinRGB in the tray. Quit stops it fully and hands the fans back to the BIOS.</span></span><button class="btn" id="s-quit">Quit</button></div>
         </div></div>
@@ -997,19 +1016,23 @@ const pages = {
       $('#s-setup').onclick = openSetup;
       wireFeats('s');
       $('#s-log').onclick = () => rgb.openLog();
-      $('#s-exp').onclick = () => rgb.backup('export');
-      $('#s-imp').onclick = () => rgb.backup('import');
+      $('#s-exp').onclick = () => backup('export');
+      $('#s-imp').onclick = () => backup('import');
       $('#s-upd').onclick = () => rgb.update(ST?.update?.action || 'check');
       $('#s-rel').onclick = () => rgb.update('releases');
       $('#s-orgb-link').onclick = (e) => { e.preventDefault(); rgb.update('openrgb'); };
       paintFeats();
     },
     live() {
-      $('#s-orgb').textContent = ST.openrgb.msg; $('#s-sens').textContent = ST.sensors.msg;
+      $('#s-orgb').textContent = openrgbWord(ST.openrgb); $('#s-sens').textContent = sensorWord(ST.sensors);
+      $('#s-orgb').classList.toggle('et', !!lightErr(ST)); $('#s-sens').classList.toggle('et', !!sensorErr(ST));
       liveFeats('s');
       $('#s-ver').textContent = ST.version ? `v${ST.version}` : '';
       const u = ST.update || {};
-      if (u.kind && u.kind !== 'idle') $('#s-upd-t').textContent = u.text;
+      const e = updateErr(u);
+      $('#s-upd-t').textContent = u.kind && u.kind !== 'idle' && !e ? u.text : 'Checks GitHub quietly at start and every 6 hours';
+      $('#s-upd-e').hidden = !e; put('#s-upd-e', e ? errHtml(e) : '');
+      $('#s-upd').hidden = !!e; // the error's own button checks again
       $('#s-upd').textContent = u.action === 'install' ? 'Update' : 'Check';
       $('#s-upd').disabled = !u.action;
     },
@@ -1075,13 +1098,21 @@ async function copyShot() {
   const b = $('#ft-shot'); if (b.disabled) return;
   b.disabled = true;
   const ok = await rgb.shot().catch(() => false);
-  b.classList.add(ok ? 'done' : 'fail'); b.title = ok ? 'Copied to the clipboard' : 'Could not copy';
+  b.classList.add(ok ? 'done' : 'fail'); b.title = ok ? 'Copied to the clipboard' : 'Could not copy the screenshot. The reason is in the log file, under Settings.';
   setTimeout(() => { b.classList.remove('done', 'fail'); b.title = 'Copy screenshot (Ctrl+Shift+S)'; b.disabled = false; }, 1600);
 }
 $('#ft-shot').onclick = copyShot;
 addEventListener('keydown', (e) => { if (e.ctrlKey && e.shiftKey && e.code === 'KeyS') { e.preventDefault(); copyShot(); } });
 $('#ft-bright').oninput = (e) => setLighting({ brightness: +e.target.value }, false);
 $$('nav [data-page]').forEach((b) => (b.onclick = () => go(b.dataset.page)));
+// The one button on an error (errors.js).
+const FIX = { releases: () => rgb.update('releases'), check: () => rgb.update('check'), openrgb: () => rgb.setup('openrgb'), 'openrgb-page': () => rgb.drivers('openrgb-page'), pawnio: () => rgb.setup('pawnio'), quit: () => rgb.quit(), export: () => backup('export'), import: () => backup('import') };
+document.addEventListener('click', (e) => { const b = e.target.closest('[data-fix]'); if (b && !b.disabled) FIX[b.dataset.fix](); });
+async function backup(op) {
+  const e = backupErr(await rgb.backup(op)), el = $('#s-bak');
+  if (!el) return;
+  el.hidden = !e; el.innerHTML = e ? errHtml(e) : '';
+}
 document.addEventListener('click', (e) => { const b = e.target.closest('[data-go]'); if (b) go(b.dataset.go); });
 
 function go(p) {
@@ -1180,20 +1211,24 @@ function suGo(n) {
 }
 function drawSetup() {
   if (!suOpen || !ST || !ST.setup) return;
-  const x = ST.setup, n = ST.controls.length;
+  const x = ST.setup, n = ST.controls.length, ie = lightErr(ST)?.s === 'not found' ? lightErr(ST) : installErr(ST), fe = fanErr(ST);
   const rows = {
-    openrgb: x.openrgb ? ['ok', 'Installed', ''] : ST.drivers.busy === 'openrgb' ? ['wait', 'Installing', ''] : ['need', 'Not found', 'Install'],
+    openrgb: x.openrgb ? ['ok', 'Installed', ''] : ST.drivers.busy === 'openrgb' ? ['wait', 'Installing', ''] : ie ? ['bad', ie.t, ie.btn ? ie.btn[0] : '', ie.btn && ie.btn[1] !== 'openrgb' && ie.btn[1]] : ['need', 'Not found', 'Install'],
     pawnio: x.busy === 'pawnio' ? ['wait', 'Installing', ''] : x.pawnio ? ['ok', 'Running', ''] : ['need', 'Not installed', x.bundled ? 'Install' : 'Get PawnIO'],
     fans: n ? ['ok', 'Ready · ' + n + ' fan header' + (n === 1 ? '' : 's'), '']
-      : ST.sensors.admin === false ? ['need', 'Start KelvinRGB as admin', '']
+      : ST.guard ? ['wait', 'Paused for Apex', '']
+      : fe && fe.s !== 'no driver' ? ['bad', fe.t, fe.btn ? fe.btn[0] : '', fe.btn && fe.btn[1]]
       : !x.pawnio ? ['wait', 'Waits for the driver', '']
-      : ['need', ST.sensors.ok ? 'No fan headers found' : 'Sensor service: ' + ST.sensors.msg, ''],
+      : ['wait', ST.sensors.ok || reading() ? 'Reading sensors' : 'Starting', ''],
   };
-  for (const [k, [s, t, b]] of Object.entries(rows)) {
+  const more = (sel, e) => put(sel, e ? `<p class="ep">${esc(e.p)}</p>${detHtml(e.det)}` : '');
+  more('#su-err-openrgb', rows.openrgb[0] === 'bad' && ie); more('#su-err-fans', rows.fans[0] === 'bad' && fe);
+  for (const [k, [s, t, b, fix]] of Object.entries(rows)) {
     const card = $('#setup [data-k=' + k + '].card'), el = card.querySelector('.su-status'), btn = el.querySelector('.btn');
     card.classList.toggle('on', s === 'ok');
     el.dataset.s = s; el.querySelector('.t').textContent = t;
-    btn.textContent = b; btn.hidden = !b; btn.disabled = !!ST.guard;
+    btn.textContent = b; btn.hidden = !b; btn.disabled = !!ST.guard; btn.classList.toggle('go', s === 'bad');
+    if (fix) btn.dataset.fix = fix; else delete btn.dataset.fix;
   }
   const au = ST.autostart || {};
   const on = { openrgb: !!x.openrgb, pawnio: !!x.pawnio, fans: n > 0, sensors: !!ST.sensors.ok && ST.sensors.admin !== false, apex: true, auto: !!au.on };
@@ -1202,7 +1237,7 @@ function drawSetup() {
   $('#su-cap').textContent = tiles.filter((t) => on[t.dataset.k]).length + ' of 6 on';
   if (suStep === 2) liveFeats('su');
   $('#su-what-pawnio').textContent = 'Kernel driver from pawnio.eu · 3.4 MB · ' + (x.bundled ? 'ships with KelvinRGB' : 'opens the download page') + ' · GPL-2, source at github.com/namazso/PawnIO · asks Windows for admin once';
-  const left = Object.values(rows).filter((r) => r[0] === 'need').length;
+  const left = Object.values(rows).filter((r) => r[0] !== 'ok').length;
   $('#su-sub').textContent = ST.guard ? 'Apex or Easy Anti-Cheat is running. Setup waits until the game closes.'
     : left ? 'Each one is optional. Install what you want and its part of KelvinRGB comes alive right away.'
     : 'Everything is in place. You can open this again from Settings.';
@@ -1232,14 +1267,16 @@ function drawConflicts(opening) {
     : !(x.closable || x.service) ? 'close it yourself'
     : cfPending.has(x.name) ? (now - cfPending.get(x.name) < 8000 ? 'closing' : 'still running') : 'running';
   $('#cf-count').textContent = left ? `${left} of ${c.length} running` : `all ${c.length} closed`;
-  $('#cf-list').innerHTML = c.map((x) => `<li class="${x.running ? 'on' : 'off'}"><span class="dot"></span>
-    <span class="grow">${esc(x.label)}${x.note && x.note !== x.name ? `<small>${esc(x.note)}</small>` : ''}${x.holds ? `<small>${esc(x.holds)}</small>` : ''}</span>
-    <span class="lbl state">${state(x)}</span></li>`).join('');
+  put('#cf-list', c.map((x) => `<li class="${x.running ? 'on' : 'off'}"><span class="dot"></span>
+    <span class="grow">${esc(x.label)}${x.failed && x.running ? `<small class="et">${esc(serviceErr(x))}</small>${detHtml(x.failed.msg)}`
+      : `${x.note && x.note !== x.name ? `<small>${esc(x.note)}</small>` : ''}${x.holds ? `<small>${esc(x.holds)}</small>` : ''}`}</span>
+    <span class="lbl state${state(x) === 'still running' ? ' et' : ''}">${state(x)}</span></li>`).join(''));
   const closable = c.filter(canClose), busy = closable.some((x) => state(x) === 'closing');
   const all = $('#cf-all'), done = $('#cf-done');
   all.hidden = !closable.length;
   all.disabled = busy;
   all.textContent = busy ? 'Closing' : closable.some((x) => cfPending.has(x.name)) ? 'Try again' : 'Close all';
+  all.classList.toggle('go', all.textContent === 'Try again');
   done.textContent = left ? 'Continue anyway' : 'Continue';
   done.classList.toggle('p', !closable.length);
   $('#conflicts').hidden = false;
@@ -1253,9 +1290,10 @@ $('#cf-all').onclick = () => {
 $('#cf-done').onclick = () => rgb.conflictDone();
 document.addEventListener('keydown', (e) => { if (cfLast && e.key === 'Escape') rgb.conflictDone(); });
 
-function health(id, ok, warn, text) {
+function health(id, ok, warn, text, failed) {
   $(`#${id}`).textContent = text;
-  $(`#${id}-d`).className = 'dot ' + (ok ? 'ok' : warn ? 'warn' : 'bad');
+  $(`#${id}`).classList.toggle('et', !!failed);
+  $(`#${id}-d`).className = 'dot ' + (failed ? 'bad' : ok ? 'ok' : warn ? 'warn' : 'bad');
 }
 function onState(s) {
   conflicts(s.conflicts);
@@ -1266,9 +1304,9 @@ function onState(s) {
     h.push(sn.value); if (h.length > 60) h.shift();
     history.set(sn.id, h);
   }
-  health('st-openrgb', s.openrgb.ok, !s.guard, `OpenRGB ${s.openrgb.ok ? 'connected' : s.openrgb.msg}`);
+  health('st-openrgb', s.openrgb.ok, !s.guard, `OpenRGB ${s.openrgb.ok ? 'connected' : openrgbWord(s.openrgb)}`, lightErr(s));
   const sensorsFull = s.sensors.ok && s.sensors.admin !== false;
-  health('st-sensors', sensorsFull, true, `Sensors ${sensorsFull ? 'live' : s.sensors.msg === 'reading sensors' ? 'reading…' : s.sensors.msg}`);
+  health('st-sensors', sensorsFull, true, `Sensors ${sensorsFull ? 'live' : s.sensors.msg === 'reading sensors' ? 'reading…' : sensorWord(s.sensors)}`, sensorErr(s));
   const u = s.update || {}, fv = $('#ft-ver'), up = u.action === 'install';
   fv.textContent = `v${s.version || ''}` + (up || /^(Downloading|Installing)/.test(u.text || '') ? ` · ${u.text.toLowerCase()}` : '');
   fv.classList.toggle('up', up); fv.disabled = !up;

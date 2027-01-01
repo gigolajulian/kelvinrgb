@@ -53,7 +53,7 @@ test('quiet check failure stays quiet, manual one reports', async () => {
     assert.strictEqual(u.state.kind, 'idle');
     await u.check(true);
     assert.deepStrictEqual(seen.slice(-2), ['checking', 'failed']);
-    assert.match(u.view().text, /no public release/);
+    assert.match(u.view().text, /Could not check for updates/);
   } finally { global.fetch = real; }
 });
 
