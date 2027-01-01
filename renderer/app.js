@@ -63,7 +63,8 @@ function fanWait() {
 // main.js opens the window before the ~10 s sensors scan finishes (PERF-2): pages show a waiting state meanwhile.
 const reading = () => !!ST && !ST.sensors.ok && ST.sensors.msg === 'reading sensors';
 // An error from errors.js as a block: headline, meaning, one button, raw text behind Details. Short: only the two sentences, in a line.
-const errHtml = (e) => `<p class="et">${esc(e.t)}</p><p class="ep">${esc(e.p)}</p>${e.btn ? `<button class="btn go" data-fix="${e.btn[1]}" ${ST.guard && /^(openrgb|pawnio)$/.test(e.btn[1]) ? 'disabled' : ''}>${esc(e.btn[0])}</button>` : ''}${e.det ? `<details class="det"><summary>Details</summary><pre>${esc(e.det)}</pre></details>` : ''}`;
+const detHtml = (t) => (t ? `<details class="det"><summary>Details</summary><pre>${esc(t)}</pre></details>` : '');
+const errHtml = (e) => `<p class="et">${esc(e.t)}</p><p class="ep">${esc(e.p)}</p>${e.btn ? `<button class="btn go" data-fix="${e.btn[1]}" ${ST.guard && /^(openrgb|pawnio)$/.test(e.btn[1]) ? 'disabled' : ''}>${esc(e.btn[0])}</button>` : ''}${detHtml(e.det)}`;
 const lightWait = () => (ST.guard ? 'Lights are handed back while Apex runs. They return when the game closes.' : ST.openrgb.ok ? 'OpenRGB found no lights.' : ST.drivers.busy === 'openrgb' ? 'Installing OpenRGB.' : 'Waiting for OpenRGB.');
 const errLine = (e) => `<span class="et">${esc(e.t)}</span> ${esc(e.p)}`;
 // Redraw only when the content changes, so focus, clicks and an open Details survive state ticks.
@@ -221,8 +222,8 @@ const pages = {
       const join = (...a) => a.filter(Boolean).join(' · ');
       const line = (k, v, dot, act = '') => `<div><span class="k">${dot ? `<span class="dot ${dot}"></span>` : ''}${esc(k)}</span><span class="v">${esc(v)}</span>${act}</div>`;
       $('.ht').classList.toggle('wait', reading());
-      const serr = !ST.sensors.ok && sensorErr(ST);
-      $('#h-title').textContent = reading() ? 'Reading sensors…' : serr ? 'No sensors' : !ST.sensors.ok ? 'Starting up' : hot ? 'Running hot' : 'All good';
+      const serr = sensorErr(ST);
+      $('#h-title').textContent = reading() ? 'Reading sensors…' : serr ? (ST.sensors.ok ? 'No admin rights' : 'No sensors') : !ST.sensors.ok ? 'Starting up' : hot ? 'Running hot' : 'All good';
       $('#h-title').classList.toggle('et', !!serr);
       $('#h-sub').textContent = ST.guard ? 'Apex is running, so lights and fans are handed back.'
         : reading() ? 'Lighting is on. Temperatures and fans fill in when the hardware scan finishes.'
@@ -314,7 +315,7 @@ const pages = {
     },
     build() {
       this.dragging = false; // a tray change can rebuild mid-drag
-      main.innerHTML = `<div class="g lg-all" id="l-all"></div><div class="g lg-pal" id="l-pal"></div><div class="g" id="l-strips"></div><div class="lgrid" id="l-grid"></div>`;
+      main.innerHTML = `<div class="g lg-all" id="l-all"></div><div class="g lg-pal" id="l-pal"></div><div class="g" id="l-strips"></div><div class="g" id="l-err" aria-live="polite" hidden></div><div class="lgrid" id="l-grid"></div>`;
       this.strips();
       $('#l-pal').onclick = (e) => this.palClick(e);
       $('#l-pal').onkeydown = (e) => { if (e.key === 'Enter' && e.target.id === 'l-tname') this.saveTheme(); };
@@ -631,8 +632,7 @@ const pages = {
     resetRow(g) { return `<div class="row" style="margin-top:auto"><button class="btn" data-reset="${esc(g.key)}" ${this.changed(g) ? '' : 'disabled'}>Back to the global look</button></div>`; },
     draw() {
       const grid = $('#l-grid'); if (!grid || page !== 'lighting') return;
-      if (!ST.devices.length) { const e = lightErr(ST); this.sig = null; put('#l-grid', `<div class="g">${e ? errHtml(e) : `<p class="helptext">${lightWait()}</p>`}</div>`); return; }
-      delete grid.dataset.html;
+      if (!ST.devices.length) { grid.innerHTML = ''; this.sig = ''; return; }
       const gs = this.groups();
       if (this.open && !gs.find((g) => g.key === this.open)) this.open = this.zone = null;
       const a = document.activeElement, fk = a && a.dataset && ['open', 'on', 'bright', 'zone', 'reset', 'c'].find((x) => x in a.dataset), fv = fk && a.dataset[fk], fid = a && a.id;
@@ -734,8 +734,10 @@ const pages = {
     },
     live() {
       if ($('#l-temp')) $('#l-temp').innerHTML = this.tempText(); // fixed text plus a number, nothing from outside
+      const e = $('#l-err') && lightErr(ST);
+      if ($('#l-err')) { $('#l-err').hidden = !e && ST.devices.length > 0; put('#l-err', e ? errHtml(e) : `<p class="helptext">${lightWait()}</p>`); }
       if (this.dragging || !$('#l-grid')) return;
-      if (!ST.devices.length || ST.devices.map((d) => d.key).join() !== this.sig) this.draw(); else this.refresh();
+      if (ST.devices.map((d) => d.key).join() !== this.sig) this.draw(); else this.refresh();
     },
   },
 
@@ -764,6 +766,7 @@ const pages = {
       const sig = JSON.stringify([V, u, g, ST.version, ST.setup, ST.sensors, ST.openrgb, ST.devices.map((d) => [d.key, d.firmware])]);
       if (sig === this.sig) return;
       this.sig = sig;
+      const open = $$('#v .det[open] pre').map((p) => p.textContent); // Details stay open across the rebuild
       const a = document.activeElement, fk = a && a.dataset && ['drv', 'upd', 'rescan', 'fix'].find((x) => x in a.dataset), fv = fk && a.dataset[fk];
       const tag = (v) => String(v || '').replace(/^(release_|v)/i, '').replace(/^(\d+\.\d+\.\d+)\.0$/, '$1');
       const btn = (attr, label, primary) => `<button class="btn${primary ? ' p' : ''}" ${attr} ${g ? 'disabled' : ''}>${label}</button>`;
@@ -779,12 +782,12 @@ const pages = {
       const hw = gs.map((x) => {
         const fw = [...new Set(x.devs.map((d) => d.firmware).filter(Boolean))].join(', ');
         return `<div class="r"><div><span class="nm">${esc(x.name)}${x.devs.length > 1 ? ` × ${x.devs.length}` : ''}</span><span class="what">${esc(pages.lighting.sub(x))}</span></div>
-          <div class="v span2${fw ? '' : ' dim'}">${esc(fw || 'not reported')}</div><div><div class="st"><span class="dot ok"></span>Seen by OpenRGB</div></div><div class="act"></div></div>`;
+          <div class="v span2${fw ? '' : ' dim'}">${esc(fw || 'not reported')}</div><div><div class="st">${ST.openrgb.ok ? '<span class="dot ok"></span>Seen by OpenRGB' : '<span class="dot"></span>Not connected'}</div></div><div class="act"></div></div>`;
       }).join('');
       const lerr = lightErr(ST), uerr = updateErr(u), ierr = installErr(ST);
       $('#v-hw').innerHTML = sec('hardware', `<button class="btn" data-rescan="1">Rescan</button>`,
         `<div class="hrow"><span class="lbl">device</span><span class="lbl span2">firmware</span><span class="lbl">status</span><span class="lbl act"></span></div>${hw}`,
-        gs.length ? "Firmware is what each device reports to OpenRGB. No maker publishes firmware versions KelvinRGB can check, so firmware gets no update colour. Updates come from the maker's own tool." : lerr ? errLine(lerr) : lightWait());
+        lerr ? errLine(lerr) : gs.length ? "Firmware is what each device reports to OpenRGB. No maker publishes firmware versions KelvinRGB can check, so firmware gets no update colour. Updates come from the maker's own tool." : lightWait());
 
       // windows drivers, PawnIO first since KelvinRGB can install it
       const P = V.pawnio || {}, pBusy = ST.setup && ST.setup.busy === 'pawnio';
@@ -814,6 +817,8 @@ const pages = {
       const sens = row('Sensor service', 'KelvinRGB sidecar on LibreHardwareMonitorLib. Updates with KelvinRGB.', lhm, lhm, ST.sensors.ok ? 'ok' : sensorErr(ST) ? 'bad' : 'warn', ST.sensors.ok ? 'Live' : sensorWord(ST.sensors), '', false);
       $('#v-app').innerHTML = sec('kelvinrgb', '', head('part', 'installed', 'latest') + kelvin + orgb + sens,
         'Each download is checked against its pinned hash, runs once, then gets deleted.', [uerr, ierr]);
+
+      for (const d of $$('#v .det')) d.open = open.includes($('pre', d).textContent);
 
       const { missing, ups } = driverSummary();
       $('#v-sub').textContent = `${gs.length} devices · ${(V.windows || []).length + 1} drivers · ${[missing && `${missing} missing`, ups && `${ups} update${ups > 1 ? 's' : ''}`].filter(Boolean).join(' · ') || 'all set'}`
@@ -1101,7 +1106,7 @@ addEventListener('keydown', (e) => { if (e.ctrlKey && e.shiftKey && e.code === '
 $('#ft-bright').oninput = (e) => setLighting({ brightness: +e.target.value }, false);
 $$('nav [data-page]').forEach((b) => (b.onclick = () => go(b.dataset.page)));
 // The one button on an error (errors.js).
-const FIX = { releases: () => rgb.update('releases'), check: () => rgb.update('check'), openrgb: () => rgb.setup('openrgb'), pawnio: () => rgb.setup('pawnio'), quit: () => rgb.quit(), export: () => backup('export'), import: () => backup('import') };
+const FIX = { releases: () => rgb.update('releases'), check: () => rgb.update('check'), openrgb: () => rgb.setup('openrgb'), 'openrgb-page': () => rgb.drivers('openrgb-page'), pawnio: () => rgb.setup('pawnio'), quit: () => rgb.quit(), export: () => backup('export'), import: () => backup('import') };
 document.addEventListener('click', (e) => { const b = e.target.closest('[data-fix]'); if (b && !b.disabled) FIX[b.dataset.fix](); });
 async function backup(op) {
   const e = backupErr(await rgb.backup(op)), el = $('#s-bak');
@@ -1216,6 +1221,8 @@ function drawSetup() {
       : !x.pawnio ? ['wait', 'Waits for the driver', '']
       : ['wait', ST.sensors.ok || reading() ? 'Reading sensors' : 'Starting', ''],
   };
+  const more = (sel, e) => put(sel, e ? `<p class="ep">${esc(e.p)}</p>${detHtml(e.det)}` : '');
+  more('#su-err-openrgb', rows.openrgb[0] === 'bad' && ie); more('#su-err-fans', rows.fans[0] === 'bad' && fe);
   for (const [k, [s, t, b, fix]] of Object.entries(rows)) {
     const card = $('#setup [data-k=' + k + '].card'), el = card.querySelector('.su-status'), btn = el.querySelector('.btn');
     card.classList.toggle('on', s === 'ok');
@@ -1260,10 +1267,10 @@ function drawConflicts(opening) {
     : !(x.closable || x.service) ? 'close it yourself'
     : cfPending.has(x.name) ? (now - cfPending.get(x.name) < 8000 ? 'closing' : 'still running') : 'running';
   $('#cf-count').textContent = left ? `${left} of ${c.length} running` : `all ${c.length} closed`;
-  $('#cf-list').innerHTML = c.map((x) => `<li class="${x.running ? 'on' : 'off'}"><span class="dot"></span>
-    <span class="grow">${esc(x.label)}${x.failed && x.running ? `<small class="et">${esc(serviceErr(x))}</small><details class="det"><summary>Details</summary><pre>${esc(x.failed.msg)}</pre></details>`
+  put('#cf-list', c.map((x) => `<li class="${x.running ? 'on' : 'off'}"><span class="dot"></span>
+    <span class="grow">${esc(x.label)}${x.failed && x.running ? `<small class="et">${esc(serviceErr(x))}</small>${detHtml(x.failed.msg)}`
       : `${x.note && x.note !== x.name ? `<small>${esc(x.note)}</small>` : ''}${x.holds ? `<small>${esc(x.holds)}</small>` : ''}`}</span>
-    <span class="lbl state${state(x) === 'still running' ? ' et' : ''}">${state(x)}</span></li>`).join('');
+    <span class="lbl state${state(x) === 'still running' ? ' et' : ''}">${state(x)}</span></li>`).join(''));
   const closable = c.filter(canClose), busy = closable.some((x) => state(x) === 'closing');
   const all = $('#cf-all'), done = $('#cf-done');
   all.hidden = !closable.length;

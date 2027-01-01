@@ -35,6 +35,8 @@ function installErr(st) {
 function lightErr(st) {
   const o = st.openrgb, s = openrgbWord(o);
   if (st.guard || o.ok || st.drivers.busy === 'openrgb') return null;
+  // Listed by Windows and current, so Install would do nothing: the exe is not where findOpenRgb looks.
+  if (s === 'not installed' && st.drivers.openrgb.installed && !st.drivers.openrgb.act) return { s: 'not found', t: 'I could not find OpenRGB.', p: 'Windows lists it as installed, but it is not in Program Files, where I look.', btn: ['Get OpenRGB', 'openrgb-page'] };
   if (s === 'not installed') return installErr(st) || { s, t: 'OpenRGB is not installed.', p: 'I need it to reach your lights.', btn: [st.drivers.openrgb.act === 'page' ? 'Get OpenRGB' : 'Install OpenRGB', 'openrgb'] };
   if (s === 'disconnected') return { s, t: 'OpenRGB disconnected.', p: 'I look for it again every 3 seconds, and lights show here when it is back.' };
   return null;

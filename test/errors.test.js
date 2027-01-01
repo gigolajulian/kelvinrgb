@@ -46,3 +46,8 @@ test('service row: admin only when checked', () => {
   assert.strictEqual(E.serviceErr(c), 'I could not stop the service. It can hide ASUS board and RAM lights from me.');
   assert.match(E.serviceErr({ holds: '', failed: { admin: true } }), /not running as admin\.$/);
 });
+
+test('OpenRGB listed by Windows but not in Program Files: no Install button that does nothing', () => {
+  const e = E.lightErr(st({ openrgb: { ok: false, msg: 'openrgb not installed' }, drivers: { msg: '', busy: '', openrgb: { installed: '1.1.0', act: '' } } }));
+  assert.strictEqual(e.btn[1], 'openrgb-page');
+});

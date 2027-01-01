@@ -109,6 +109,7 @@ h1 { margin: 0; font-size: 22px; font-weight: 600; letter-spacing: -.01em; }
 .btn.go { background: var(--bad); border-color: var(--bad); color: #111; font-weight: 500; }
 .btn.go:hover { background: color-mix(in srgb, var(--bad) 88%, #fff); }
 .btn:disabled { opacity: .45; cursor: default; }
+.hl > div:has(.dot.bad) .v { color: var(--bad); }
 /* Errors (errors.js): red headline, what it means, one red button, raw text behind Details. */
 .et, .sheet li small.et, .sheet li.on .state.et { color: var(--bad); }
 p.et { margin: 0; font-weight: 500; }
