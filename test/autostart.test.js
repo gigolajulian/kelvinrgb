@@ -24,3 +24,22 @@ test('no other way to start at login: no login item, Run key or Startup folder, 
   assert.ok(!/\/Create/.test(main.replace(/const args = on \? \['\/Create'/, '')), 'main.js creates a task only in setAutostart(on)');
   assert.notStrictEqual(pkg.build.nsis.runAtStartup, true);
 });
+
+test('the logon task has no time limit: Windows ends a schtasks task after 3 days', { skip: process.platform !== 'win32' }, (t) => {
+  const { execFileSync } = require('node:child_process');
+  const name = `KelvinRGB-test-${process.pid}`, sys = path.join(process.env.SystemRoot, 'System32');
+  const ps = (c) => execFileSync(path.join(sys, 'WindowsPowerShell', 'v1.0', 'powershell.exe'), ['-NoProfile', '-NonInteractive', '-Command', c], { encoding: 'utf8', windowsHide: true, env: { ...process.env, PSModulePath: path.join(sys, 'WindowsPowerShell', 'v1.0', 'Modules') } }).trim();
+  const limits = () => ps(`$s=(Get-ScheduledTask -TaskName '${name}').Settings; "$($s.ExecutionTimeLimit) $($s.StopIfGoingOnBatteries) $($s.DisallowStartIfOnBatteries)"`);
+  t.after(() => execFileSync(path.join(sys, 'schtasks.exe'), ['/Delete', '/TN', name, '/F'], { stdio: 'ignore' }));
+  execFileSync(path.join(sys, 'schtasks.exe'), ['/Create', '/TN', name, '/TR', 'cmd.exe /c exit', '/SC', 'ONCE', '/ST', '00:00', '/F'], { stdio: 'ignore' });
+  assert.strictEqual(limits(), 'PT72H True True', 'what Windows gives it');
+  const fix = require('../lib/tasklimit')(name);
+  assert.strictEqual(ps(fix), 'fixed');
+  assert.strictEqual(limits(), 'PT0S False False');
+  assert.strictEqual(ps(fix), '', 'a second run changes nothing');
+});
+
+test('every start with the logon task on removes the limit', () => {
+  assert.match(main, /function readAutostart\(\)[\s\S]{0,500}?if \(!err\) keepRunning\(\);/);
+  assert.match(main, /NO_LIMIT\(TASK\)/);
+});
